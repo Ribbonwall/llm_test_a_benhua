@@ -386,7 +386,8 @@ function cropCanvas(bbox, label) {
   return canvas;
 }
 
-function downloadPng(canvas, name) {
+function downloadPng(canvas, name, activate) {
+  activate({onlyIfChanged: true});
   canvas.toBlob(blob => {
     if (!blob) return;
     const link = node('a');
@@ -423,7 +424,7 @@ function slicePanel(question, row, title, activate) {
     const canvas = cropCanvas(question.bbox, `${title}整题切片`);
     preview.append(canvas || '无法生成切片');
     if (canvas) {
-      const download = actionButton('slice-download', '下载 PNG', () => downloadPng(canvas, `${title}-整题.png`));
+      const download = actionButton('slice-download', '下载 PNG', () => downloadPng(canvas, `${title}-整题.png`, activate));
       download.disabled = busy;
       tools.append(download);
     }
@@ -467,9 +468,10 @@ function figurePanel(question, row, title, onEdit, activate) {
       const label = `${source} ${i + 1}${figure.caption ? ` · ${figure.caption}` : ''}`;
       const canvas = cropCanvas(figure.bbox, label);
       const info = node('figcaption', '', label);
-      if (canvas) info.append(actionButton('download', '下载 PNG', () => downloadPng(canvas, `${title}-配图${i + 1}.png`)));
+      if (canvas) info.append(actionButton('download', '下载 PNG', () => downloadPng(canvas, `${title}-配图${i + 1}.png`, activate)));
       info.append(actionButton('remove', '删除', () => {
         if (busy) return;
+        activate({onlyIfChanged: true});
         question.figures.splice(i, 1);
         changed();
         action.focus();
@@ -515,7 +517,7 @@ function generated(result) {
   return block;
 }
 
-function completionPanel(question, row, title, replay, image) {
+function completionPanel(question, row, title, replay, image, activate) {
   const panel = node('section', 'completion'), message = node('div', 'feedback');
   const output = node('div');
   const warning = node('p', 'notice');
@@ -537,6 +539,7 @@ function completionPanel(question, row, title, replay, image) {
   const action = actionButton('enrich', question.enrichment ? '重新补全' : '补答案与解析', async () => {
     const settings = completionSettings();
     if (busy || !settings.model) return;
+    activate({onlyIfChanged: true});
     const source = replay ? '离线回放将额外联网' : '将联网';
     if (!window.confirm(`${title} · ${settings.model} / ${settings.effort}\n${source}发送整张原图和本题内容，单独计费。确认补全答案与解析？`)) return;
     lock(true);
@@ -591,14 +594,15 @@ function render(row, replay, image = upload) {
     const card = document.createElement('article');
     const heading = node('div', 'question-head');
     const title = `第 ${i + 1} 题`;
-    const completion = completionPanel(question, row, title, replay, image);
+    const completion = completionPanel(question, row, title, replay, image, activate);
     const jump = actionButton('jump', `${i + 1}`, () => {
       activate();
       card.scrollIntoView({block: 'start'});
     });
     jump.setAttribute('aria-label', title);
     questionNav.append(jump);
-    function activate() {
+    function activate({onlyIfChanged = false} = {}) {
+      if (onlyIfChanged && current?.card === card) return;
       current?.card.setAttribute('aria-current', 'false');
       current?.jump.setAttribute('aria-current', 'false');
       current = {card, jump};

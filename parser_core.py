@@ -301,12 +301,17 @@ def _intersection_area(a: list, b: list) -> float:
     return max(0, width) * max(0, height)
 
 
+def _heavy_overlap(a: list, b: list) -> bool:
+    # Compare against the smaller area so a swallowed box also counts.
+    return _intersection_area(a, b) >= 0.5 * min(_area(a), _area(b))
+
+
 def _layout_conflict(questions: list[dict]) -> bool:
     boxes = []
+    previous_crops = []
     for question in questions:
         box = question["bbox"]
-        # Compare against the smaller area so a swallowed question also counts.
-        if any(_intersection_area(box, other) >= 0.5 * min(_area(box), _area(other)) for other in boxes):
+        if any(_heavy_overlap(box, other) for other in boxes):
             return True
         boxes.append(box)
         # Allow 1% page-edge jitter, including for tiny labels and diagrams.
@@ -316,6 +321,10 @@ def _layout_conflict(questions: list[dict]) -> bool:
             crop = figure["bbox"]
             if _intersection_area(padded, crop) < 0.8 * _area(crop):
                 return True
+            if any(_heavy_overlap(crop, other) for other in previous_crops):
+                return True
+        # A detail can legitimately overlap another figure within the same question.
+        previous_crops.extend(figure["bbox"] for figure in question["figures"])
     return False
 
 

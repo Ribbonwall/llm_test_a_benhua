@@ -175,8 +175,14 @@ async function workflow() {
   slice.ontoggle();
   assert.match(slice.textContent, /整题切片 · 自动切分.*重新框选/);
   assert.deepEqual(slice.all('canvas')[0].drawn.slice(1), [80, 60, 680, 180, 0, 0, 680, 180]);
+  nav.children[1].onclick();
   slice.all('button').find(n => n.className === 'slice-download').onclick();
+  assert.equal(box.hidden, false);
+  assert.equal(nav.children[0]['aria-current'], 'true');
+  nav.children[1].onclick();
   one.all('button').filter(n => n.className === 'download')[1].onclick();
+  assert.equal(box.hidden, false);
+  assert.equal(nav.children[0]['aria-current'], 'true');
   assert.deepEqual(downloads, ['第 1 题-整题.png', '第 1 题-配图2.png']);
   nav.children[1].onclick();
   assert.equal(article.scrolled, true);
@@ -223,12 +229,21 @@ async function workflow() {
     if (calls.length === 4) throw new Error('offline');
     return {ok: true, json: async () => calls.length !== 2 ? answer : {status: 'error', notice: '失败'}};
   };
+  nav.children[0].onclick();
+  article.scrolled = false;
   context.confirm = () => false;
   await action('enrich');
   assert.equal(calls.length, 0);
+  assert.equal(box.style.top, '20%');
+  assert.equal(article['aria-current'], 'true');
+  assert.equal(nav.children[1]['aria-current'], 'true');
+  assert.equal(article.scrolled, false);
+  nav.children[0].onclick();
   context.confirm = text => text.includes('额外联网');
   await Promise.all([action('enrich'), action('enrich')]);
   assert.equal(calls.length, 1);
+  assert.equal(box.style.top, '20%');
+  assert.equal(nav.children[1]['aria-current'], 'true');
   assert.equal(calls[0][0], '/api/enrich');
   assert.deepEqual(JSON.parse(calls[0][1].body), {image: 'original', image_sha256: 'digest', model: 'gpt', effort: 'ultra',
     question: {question_id: 'old#2', order: 2, stem: '求值', options: [], figures: [{bbox: [250, 100, 750, 500], caption: ''}]}});
@@ -247,10 +262,17 @@ async function workflow() {
   assert.equal(select('dialog code').textContent, JSON.stringify(replay, null, 2));
   missing.open = false;
   missing.ontoggle();
+  frame.scrollTop = 70;
   await action('enrich');
+  assert.equal(frame.scrollTop, 70);
   assert.equal(question.enrichment, answer);
   assert.match(article.textContent, /重试补全/);
+  nav.children[0].onclick();
   action('remove');
+  assert.equal(box.style.top, '0%');
+  assert.equal(one['aria-current'], 'false');
+  assert.equal(nav.children[1]['aria-current'], 'true');
+  assert.equal(article.scrolled, false);
   assert.equal(article.all('canvas').length, 0);
   function assertCleared() {
     assert.ok(!('enrichment' in question));

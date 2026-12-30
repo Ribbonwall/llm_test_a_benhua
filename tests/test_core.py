@@ -222,6 +222,21 @@ class ParserTests(unittest.TestCase):
                 self.assertEqual(row["status"], "review")
                 self.assertEqual([q["bbox"] for q in row["questions"]], [expected, second["bbox"]])
 
+    def test_layout_cross_question_figure_overlap_keeps_both_claims(self):
+        crop = [410, 300, 590, 600]
+        first = {"stem": "左题", "options": [], "bbox": [0, 0, 600, 1000],
+                 "figures": [{"bbox": crop, "caption": "图甲"}, {"bbox": [420, 310, 460, 350], "caption": "局部"}]}
+        for other, status in ((crop, "review"), ([430, 320, 610, 620], "review"), ([580, 300, 800, 600], "ok")):
+            with self.subTest(other=other):
+                second = {"stem": "右题", "options": [], "bbox": [400, 0, 1000, 1000],
+                          "figures": [{"bbox": other, "caption": "图乙"}]}
+                self.send.return_value = response([first, second])
+                row = core.parse_image(self.image, "a", with_figures=True)
+                self.assertEqual(row["status"], status)
+                for actual, expected in zip(row["questions"], [first, second], strict=True):
+                    for key, value in expected.items():
+                        self.assertEqual(actual[key], value)
+
     def test_layout_figure_conflict_allows_small_edge_errors(self):
         box = [50, 10, 490, 700]
         for crop, status in (([480, 300, 495, 500], "ok"), ([600, 300, 900, 500], "review"),

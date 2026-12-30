@@ -103,6 +103,78 @@ class TestAnalyze(unittest.TestCase):
         self.assertIsNone(run["metrics"]["cost_usd"]["known_total"])
         self.assertIsNone(run["metrics"]["elapsed_ms"]["p95"])
 
+    def test_rejection_and_latency_exclude_service_failures_without_changing_score(self):
+        self.write("ground_truth.jsonl", *(row(str(i)) for i in range(1, 8)))
+        path = self.write("pred", row("1", status="rejected", elapsed_ms=5),
+                          row("2", Q, status="review", elapsed_ms=15),
+                          row("3", status="error", error_type="network_error", elapsed_ms=500),
+                          row("4", Q, error_type="network_error", elapsed_ms=400),
+                          row("5", status="rejected") | {"question_count": 1},
+                          row("6", Q, status="rejected", elapsed_ms=100))
+        report = analyze.analyze(self.root, [path])
+        self.assertNotIn("common_success_ids", report)
+        run = report["runs"][0]
+        self.assertEqual(run["official"], {"fixture_score": 5/7})
+        self.assertEqual(run["error_type_counts"], {"network_error": 2})
+        self.assertEqual(run["rejection"], {"hits": 1, "total": 7, "successful_responses": 2})
+        self.assertEqual(run["success_elapsed_ms"], {"known": 2, "coverage": 1, "mean": 10,
+                                                     "p50": 5, "p95": 15})
+        self.assertEqual(run["metrics"]["elapsed_ms"]["p95"], 500)
+
+    def test_common_success_and_comparable_ids_across_all_runs(self):
+        meta = dict(model="m", prompt_version="v", image_sha256="hash")
+        rows = [row("1", Q, **meta), row("2", Q, status="review", **meta),
+                row("3", status="rejected", **meta)]
+        a = self.write("a", *rows)
+        b = self.write("b", *reversed(rows))
+        report = analyze.analyze(self.root, [a, b])
+        self.assertEqual(report["common_success_ids"], ["1", "2", "3"])
+        self.assertEqual(report["comparable_ids"], ["1", "2", "3"])
+        for field in meta:
+            with self.subTest(field=field):
+                c = self.write("c", row("1", Q, **(meta | {field: "other"})),
+                               row("2", Q, **(meta | {field: " "})),
+                               row("3", status="error", **meta))
+                report = analyze.analyze(self.root, [a, b, c])
+                self.assertEqual(report["common_success_ids"], ["1", "2"])
+                self.assertEqual(report["comparable_ids"], [])
+        bad = self.write("bad", row("1", Q, error_type="invalid_response"),
+                         row("2", Q) | {"question_count": 0}, row("3", status="unknown"))
+        report = analyze.analyze(self.root, [a, bad])
+        self.assertEqual(report["common_success_ids"], [])
+        self.assertIsNone(report["runs"][1]["success_elapsed_ms"]["mean"])
+
+    def test_normalize_from_cli_inherits_metadata_without_overwriting(self):
+        meta = dict(normalize_tex=False, elapsed_ms=20, cost_usd=0.1, trace_id="t")
+        q = {"stem": "求 $x^2$", "options": ["$a_1$", "B"]}
+        raw = self.write("raw", row("1", q, q, status="review", **meta),
+                         row("2", status="error", error_type="network_error", **meta))
+        before = raw.read_bytes()
+        output = self.root / "new"
+        subprocess.check_call([sys.executable, analyze.__file__, "--normalize-from", raw,
+                               "--output", output])
+        first, second = map(json.loads, output.read_text().splitlines())
+        self.assertEqual(first["questions"], [{"stem": "求 $x^{2}$", "options": ["$a_{1}$", "B"]}] * 2)
+        self.assertEqual(first["status"], "review")
+        self.assertEqual(second["questions"], [])
+        self.assertEqual(second["meta"]["error_type"], "network_error")
+        for item in (first, second):
+            self.assertIs(item["meta"]["normalize_tex"], True)
+            for key in ("elapsed_ms", "cost_usd", "trace_id"):
+                self.assertEqual(item["meta"][key], meta[key])
+                self.assertIn(key, item["meta"]["derived"])
+        for target in (raw, output):
+            with self.assertRaises(FileExistsError):
+                analyze.normalize_from(raw, target)
+        self.assertEqual(raw.read_bytes(), before)
+
+    def test_normalize_from_rejects_mixed_run_without_partial_output(self):
+        raw = self.write("mixed", row("1", Q, normalize_tex=False), row("2", Q, normalize_tex=True))
+        output = self.root / "new"
+        with self.assertRaisesRegex(ValueError, "--raw-tex"):
+            analyze.normalize_from(raw, output)
+        self.assertFalse(output.exists())
+
     def test_status_and_coverage(self):
         path = self.write("stats", row("1", Q, elapsed_ms=30, input_tokens=100, cost_usd=0.3),
                           row("2", status="error", elapsed_ms=20, cost_usd=None, attempts=2),

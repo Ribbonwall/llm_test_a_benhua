@@ -13,6 +13,28 @@ from types import SimpleNamespace
 
 
 STATUSES = ("ok", "review", "rejected", "error")
+COMPARISON_FIELDS = ("model", "prompt_version", "image_sha256")
+
+
+def normalize_from(source, output):
+    from parser_core import normalize_tex
+
+    # Validate and convert before creating the output, so a mixed run leaves no partial file.
+    lines = []
+    with source.open(encoding="utf-8") as stream:
+        for number, line in enumerate(stream, 1):
+            row = json.loads(line)
+            meta = row.get("meta")
+            if not isinstance(meta, dict) or meta.get("normalize_tex") is not False:
+                raise ValueError(f"Expected --raw-tex predictions at line {number}")
+            for question in row["questions"]:
+                question["stem"] = normalize_tex(question["stem"])
+                question["options"] = [normalize_tex(s) for s in question["options"]]
+            meta["normalize_tex"] = True
+            meta["derived"] = "Offline normalization of --raw-tex; elapsed_ms, cost_usd and trace_id inherited"
+            lines.append(json.dumps(row, ensure_ascii=False, allow_nan=False) + "\n")
+    with output.open("x", encoding="utf-8") as stream:
+        stream.writelines(lines)
 
 
 def audit(path, ids):
@@ -37,14 +59,15 @@ def audit(path, ids):
     }
 
 
-def metrics(metadata):
-    # Coverage is over all GT images. Means and sums use only reported values.
+def metrics(metadata, fields=("elapsed_ms", "input_tokens", "output_tokens", "cost_usd")):
+    # Coverage is over the supplied population. Means and sums use only reported values.
     result = {}
-    for field in ("elapsed_ms", "input_tokens", "output_tokens", "cost_usd"):
+    for field in fields:
         values = sorted(x for m in metadata if type(x := m.get(field)) in (int, float)
                         and math.isfinite(x) and x >= 0)
         n = len(values)
-        stats = {"known": n, "coverage": n / len(metadata), "mean": fmean(values) if n else None}
+        stats = {"known": n, "coverage": n / len(metadata) if metadata else None,
+                 "mean": fmean(values) if n else None}
         if field == "elapsed_ms":
             # Nearest-rank percentiles, including for a single observation.
             for p in (50, 95):
@@ -88,6 +111,9 @@ def compare_questions(expected, actual, normalize):
 def compare(official, gt, predictions, duplicates):
     samples, metadata = [], []
     status_counts = Counter(dict.fromkeys(STATUSES, 0))
+    successful = []
+    error_type_counts = Counter()
+    rejection_hits = negatives = negative_successes = 0
     matched = total = 0
     for gold in gt:
         key = gold["id"]
@@ -115,6 +141,18 @@ def compare(official, gt, predictions, duplicates):
                           or (status == "rejected" and row["is_valid_question"])):
                 issues.append("status_conflict")
         status_counts[status] += 1
+        error_type = meta.get("error_type")
+        if isinstance(error_type, str) and error_type:
+            error_type_counts[error_type] += 1
+        success = (valid and status in ("ok", "review", "rejected")
+                   and not error_type and "status_conflict" not in issues)
+        if success:
+            successful.append(meta)
+        if gold["is_valid_question"] is False:
+            negatives += 1
+            negative_successes += success
+            if valid and status == "rejected" and row["is_valid_question"] is False:
+                rejection_hits += 1
         questions = compare_questions(gold["questions"], row["questions"] if valid else [],
                                       official.normalize)
         # Micro-average over GT questions with options, not only returned pairs.
@@ -127,13 +165,18 @@ def compare(official, gt, predictions, duplicates):
             "expected_valid": gold["is_valid_question"], "actual_valid": row.get("is_valid_question"),
             "expected_count": gold["question_count"], "actual_count": row.get("question_count"),
             "questions": questions,
-            **{k: meta.get(k) for k in ("trace_id", "profile", "model", "attempts")},
+            "success": success, "error_type": error_type,
+            **{k: meta.get(k) for k in ("trace_id", "profile", "attempts", *COMPARISON_FIELDS)},
         })
     return {
         "official": official.score(predictions, gt),
         "ordered_options": {"matched": matched, "total": total,
                             "accuracy": matched / total if total else None},
         "status_counts": status_counts,
+        "error_type_counts": error_type_counts,
+        "rejection": {"hits": rejection_hits, "total": negatives,
+                      "successful_responses": negative_successes},
+        "success_elapsed_ms": metrics(successful, ("elapsed_ms",))["elapsed_ms"],
         "metrics": metrics(metadata),
         "samples": samples,
     }
@@ -146,6 +189,20 @@ def probe(official, gt):
     result = compare(official, gt, reversed_gt, {})
     return {"label": "Synthetic reversed GT options only; NOT real predictions",
             "official": result["official"], "ordered_options": result["ordered_options"]}
+
+
+def common_ids(runs):
+    common, comparable = [], []
+    # Samples in each run follow GT order, including missing and duplicate rows.
+    for samples in zip(*(run["samples"] for run in runs), strict=True):
+        if not all(sample["success"] for sample in samples):
+            continue
+        first = samples[0]
+        common.append(first["id"])
+        if all(isinstance(first[k], str) and first[k].strip()
+               and all(s[k] == first[k] for s in samples[1:]) for k in COMPARISON_FIELDS):
+            comparable.append(first["id"])
+    return {"common_success_ids": common, "comparable_ids": comparable}
 
 
 def analyze(dataset, paths):
@@ -162,15 +219,28 @@ def analyze(dataset, paths):
         predictions = official.load_predictions(path)
         result = compare(official, gt, predictions, checks["duplicate_ids"])
         runs.append({"pred": str(path), "audit": checks, **result})
-    return {"dataset": str(dataset), "sample_count": len(gt), "runs": runs,
-            "probe": probe(official, gt)}
+    report = {"dataset": str(dataset), "sample_count": len(gt), "runs": runs,
+              "probe": probe(official, gt)}
+    if len(runs) >= 2:
+        report.update(common_ids(runs))
+    return report
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--dataset", required=True, type=Path)
-    parser.add_argument("--pred", required=True, nargs="+", type=Path)
+    mode = parser.add_mutually_exclusive_group(required=True)
+    mode.add_argument("--dataset", type=Path)
+    mode.add_argument("--normalize-from", type=Path, help="Normalize existing --raw-tex JSONL offline")
+    parser.add_argument("--pred", nargs="+", type=Path)
+    parser.add_argument("--output", type=Path)
     args = parser.parse_args()
+    if args.normalize_from:
+        if not args.output or args.pred:
+            parser.error("--normalize-from requires --output and does not accept --pred")
+        normalize_from(args.normalize_from, args.output)
+        return
+    if not args.pred or args.output:
+        parser.error("--dataset requires --pred and does not accept --output")
     print(json.dumps(analyze(args.dataset, args.pred), ensure_ascii=False, indent=2, allow_nan=False))
 
 

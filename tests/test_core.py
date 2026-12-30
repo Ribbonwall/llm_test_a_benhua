@@ -7,7 +7,7 @@ import tempfile
 import unittest
 from pathlib import Path
 from unittest.mock import patch
-from urllib.error import HTTPError
+from urllib.error import HTTPError, URLError
 
 from PIL import Image
 
@@ -88,7 +88,7 @@ class ParserTests(unittest.TestCase):
 
     def test_order_review_usage_and_private_logs(self):
         self.send.return_value = response([
-            {"stem": "原文 $\\frac{1}{2}$", "options": ["A. 甲", "（B）乙"]},
+            {"stem": "原文 $\\frac{1}{2}$", "options": ["A. 甲", "B. 乙"]},
             {"stem": "下一题", "options": []},
         ], review=True)
         row = core.parse_image(self.image, "private-id")
@@ -102,9 +102,51 @@ class ParserTests(unittest.TestCase):
         log, = self.logs()
         self.assertEqual(log["trace_id"], meta["trace_id"])
         self.assertEqual(len(log["image_sha256"]), 64)
-        self.assertTrue(log["prompt_version"])
+        self.assertEqual(log["prompt_version"], core.PROMPT_VERSION)
+        self.assertTrue(log["timestamp_utc"].endswith("+00:00"))
+        self.assertEqual(log["http_status"], 200)
+        self.assertIsNone(log["timeout_reason"])
+        self.assertEqual((log["input_usd_per_m"], log["output_usd_per_m"]), (2, 5))
         for secret in ("private-id", "原文", "fake-private-key", "example.invalid", "base64"):
             self.assertNotIn(secret, str(log))
+
+    def test_only_clear_group_labels_are_removed(self):
+        unchanged = [
+            ["A、C", "A、D", "B、C", "B、D"], ["A、C", "B、D"], ["A:B=2:3", "B:A=3:2"],
+            ["(a)+(b)", "(b)+(a)"], ["(A)+(B)", "(B)+(C)"], ["A. 甲", "（B）乙"],
+            ["A. 甲"], ["B. 甲", "C. 乙"], ["A. 甲", "C. 乙"], ["A. 甲", "B."],
+        ]
+        clear = [["A、甲", "B、乙"], ["（A）甲", "（B）乙"]]
+        self.send.return_value = response([{"stem": "题", "options": opts} for opts in unchanged + clear])
+        row = core.parse_image(self.image, "a")
+        self.assertEqual([q["options"] for q in row["questions"]], unchanged + [["甲", "乙"]] * 2)
+
+    def test_normalize_tex_only_single_dollars(self):
+        text = r"O_a $O_a+x^2y+\mu_0 I$ $$x_2$$ \$5 $a\_b\^c+u^{v}+x_{12}+\$z_4$ $x_1"
+        expected = r"O_a $O_{a}+x^{2}y+\mu_{0} I$ $$x_2$$ \$5 $a\_b\^c+u^{v}+x_{12}+\$z_{4}$ $x_1"
+        self.assertEqual(core.normalize_tex(text), expected)
+        self.assertEqual(core.normalize_tex(expected), expected)
+        self.assertEqual(core.normalize_tex("$5 $$x_2$$ $x_中文+y_1z$"), "$5 $$x_2$$ $x_中文+y_{1}z$")
+
+    def test_raw_tex_changes_only_postprocessing(self):
+        questions = [{"stem": "题\n$x^2$", "options": ["$O_a$"]}]
+        self.send.side_effect = [response(questions), response(questions)]
+        normal = core.parse_image(self.image, "a")
+        raw = core.parse_image(self.image, "b", raw_tex=True)
+        self.assertEqual(normal["questions"], [{"stem": "题\n$x^{2}$", "options": ["$O_{a}$"]}])
+        self.assertEqual(raw["questions"], questions)
+        self.assertEqual(*[call.args[0].data for call in self.send.call_args_list])
+        self.assertEqual([row["meta"]["normalize_tex"] for row in (normal, raw)], [True, False])
+        self.assertEqual([log["normalize_tex"] for log in self.logs()], [True, False])
+
+    def test_control_characters_are_not_silently_repaired(self):
+        for bad in ("\b甲", "甲\x1f", "\x7f乙", "\x85甲", "$\frac12$", "$\theta$", "$\rho$", "$\nu$"):
+            for raw in (False, True):
+                with self.subTest(bad=bad, raw=raw):
+                    self.send.return_value = response([{"stem": "题", "options": [bad]}])
+                    row = core.parse_image(self.image, "a", raw_tex=raw)
+                    self.assertEqual(row["status"], "error")
+                    self.assertEqual(row["meta"]["error_type"], "invalid_response")
 
     def test_rate_limit_once_unknown_total(self):
         limited = HTTPError("private", 429, "secret", {}, None)
@@ -120,6 +162,33 @@ class ParserTests(unittest.TestCase):
         self.assertIsNone(first["cost_usd"])
         self.assertAlmostEqual(second["cost_usd"], 0.00035)
         self.assertNotIn("secret", str([row, first, second]))
+
+    def test_retry_after_seconds_and_bound(self):
+        self.send.side_effect = [HTTPError("private", 429, "secret", {"Retry-After": "4"}, None),
+                                 response([]), HTTPError("private", 429, "secret", {"Retry-After": "300"}, None)]
+        with patch.object(core.time, "sleep") as sleep:
+            self.assertEqual(core.parse_image(self.image, "a")["status"], "rejected")
+            row = core.parse_image(self.image, "b")
+            sleep.assert_called_once_with(4)
+        self.assertEqual(row["status"], "error")
+        self.assertIn("过长", row["notice"])
+        self.assertEqual([log["http_status"] for log in self.logs()], [429, 200, 429])
+        self.assertNotIn("secret", str(self.logs()))
+
+    def test_heartbeat_deadline_and_safe_notices(self):
+        self.send.side_effect = [io.BytesIO(b": ping\n" * 30), URLError(TimeoutError("secret")),
+                                 HTTPError("private", 401, "secret", {}, None),
+                                 HTTPError("private", 503, "secret", {}, None)]
+        with patch.object(core.time, "monotonic", side_effect=range(0, 1000, 10)):
+            heartbeat = core.parse_image(self.image, "a")
+        timeout, auth, service = [core.parse_image(self.image, "a") for _ in range(3)]
+        self.assertEqual([log["timeout_reason"] for log in self.logs()], ["deadline", "socket", None, None])
+        self.assertEqual([log["http_status"] for log in self.logs()], [200, None, 401, 503])
+        for row in (heartbeat, timeout):
+            self.assertIn("超时", row["notice"])
+        self.assertIn("配置", auth["notice"])
+        self.assertIn("服务暂不可用", service["notice"])
+        self.assertNotIn("secret", str([self.logs(), timeout, auth, service]))
 
     def test_second_limit_stops(self):
         self.send.side_effect = [HTTPError("private", 429, "secret", {}, None) for _ in range(2)]
@@ -165,6 +234,21 @@ class ParserTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             core.parse_image(self.image, "a", "unknown")
         self.send.assert_called_once()
+
+    def test_cli_raw_tex_and_interval(self):
+        for name in ("a.png", "b.png"):
+            (self.root / name).write_bytes(self.image)
+        output = self.root / "out.jsonl"
+        args = ["--images", str(self.root), "--output", str(output), "--raw-tex", "--interval"]
+        for bad in ("-1", "nan", "inf", "1e300", "oops"):
+            with contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
+                infer.main(args + [bad])
+        self.assertFalse(output.exists())
+        self.send.side_effect = [response([]), response([])]
+        with patch.object(infer.time, "sleep") as sleep:
+            self.assertEqual(infer.main(args + ["0.5"]), 0)
+            sleep.assert_called_once_with(0.5)
+        self.assertEqual([log["normalize_tex"] for log in self.logs()], [False, False])
 
     def test_cli_flush_continue_and_exclusive_output(self):
         for name, data in (("b.jpg", b"bad"), ("d.webp", picture("WEBP")), ("c.jpeg", picture("JPEG")),

@@ -3,7 +3,9 @@
 import argparse
 import json
 import sys
+import time
 from pathlib import Path
+from threading import TIMEOUT_MAX
 
 from parser_core import PROFILES, log_path, parse_image
 
@@ -16,7 +18,11 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--images", type=Path, required=True, help="图片目录（不递归）")
     parser.add_argument("--output", type=Path, required=True, help="新建 JSONL 路径，不覆盖已有文件")
     parser.add_argument("--profile", choices=PROFILES, default="full")
+    parser.add_argument("--raw-tex", action="store_true", help="保留原始 TeX，不规范化上下标")
+    parser.add_argument("--interval", type=float, default=0.0, help="两张图片之间的冷却秒数（默认 0）")
     args = parser.parse_args(argv)
+    if not 0 <= args.interval < TIMEOUT_MAX:
+        parser.error("--interval 必须为非负有限秒数且不超过系统等待上限。")
     try:
         if not args.images.is_dir():
             parser.error("图片目录不存在或不可访问。")
@@ -34,12 +40,14 @@ def main(argv: list[str] | None = None) -> int:
         args.output.parent.mkdir(parents=True, exist_ok=True)
         errors = 0
         with args.output.open("x", encoding="utf-8") as output:
-            for path in images:
+            for index, path in enumerate(images):
+                if index and args.interval:
+                    time.sleep(args.interval)
                 try:
                     data = path.read_bytes()
                 except OSError:
                     data = b""  # Emit a failed row even if a file disappears mid-batch.
-                row = parse_image(data, path.stem, args.profile)
+                row = parse_image(data, path.stem, args.profile, raw_tex=args.raw_tex)
                 output.write(json.dumps(row, ensure_ascii=False, allow_nan=False) + "\n")
                 output.flush()
                 if row["status"] == "error" or not row["meta"]["log_written"]:

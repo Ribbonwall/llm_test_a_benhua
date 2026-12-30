@@ -4,26 +4,28 @@
 
 把一张题图转成可核对的录题草稿。左侧放大原图，右侧按阅读顺序逐题核对：**一页多题有没有漏，配图和选项有没有串题，公式有没有丢负号。** 题干、选项和解析支持 Markdown 与本地 KaTeX 预览，渲染不改变 JSON。
 
-[演示视频](demo.mp4) 前段实录上传 004，用 `gpt-6.3-astra`（`ultra`）定位磁场图，再单独补全第二题（数学），展示答案「3 升」、考点和难度。后段依次回放 018、015、004。视频删减了部分等待时间，界面费用按每百万输入/输出 token 1/5 USD 的情景价估算。
+[演示视频](demo.mp4) 录于 `transcribe-figures-v2`，未展示当前的整题切片与多题导航。前段实录上传 004，用 `gpt-6.3-astra`（`ultra`）定位磁场图，再单独补全第二题（数学），展示答案「3 升」、考点和难度。后段依次回放 018、015、004。视频删减了部分等待时间，界面费用按每百万输入/输出 token 1/5 USD 的情景价估算。
 
 ## 核对流程
 
-1. **转录原题。** Web 视觉模型一次读取整页文字和版面，按题定位配图，不解答、不补猜。CLI 仍只转录题干和选项，不生成答案。
-2. **核对配图。** 看图号、箭头和边界是否完整。漏图可点「框选配图」在原图上拖选；框错可删除后重选。裁片可下载 PNG。可复制的 Web JSON 中，每题可选的 `figures` 保存相对整页的 0–1000 坐标。
-3. **按需补全。** 点「补答案与解析」并确认后，才会另行联网发送**整页图片和当前题目内容**，单独计费。答案、分步解析、学科、题型、考点和难度是 AI 生成的参考信息，写入该题可选的 `enrichment`，不改写转录。改动配图会清除该题已有的 AI 补全结果及 JSON 中的 `enrichment`，如需解答请重新补全并核对。不要自动入库。
+1. **转录原题。** Web 视觉模型（`transcribe-layout-v3`）一次读取整页，按阅读顺序分题、定位整题和题内配图，不解答、不补猜。`infer.py` 仍只转录题干和选项。
+2. **逐题核对。** 一页多题时，点击导航数字跳到对应题卡，原图同步显示已有题框。点卡片上的「第 N 题」可定位原图，无框时展开「整题切片」补框。检查切片是否包含全部小问、选项和配图，必要时重新框选。
+3. **核对配图。** 看图号、箭头和边界是否完整。漏图可点「框选配图」在原图上拖选；框错可删除后重选。整题切片和配图均可下载 PNG。JSON 中可选的整题 `bbox` 和 `figures` 内各图的 `bbox` 都以整页为准（0–1000）。
+4. **按需补全。** 点「补答案与解析」并确认后，才会另行联网发送**整页图片和当前题目内容**，单独计费。答案、分步解析、学科、题型、考点和难度是 AI 生成的参考信息，写入该题可选的 `enrichment`，不改写转录。改动整题框不影响补全；改动配图会清除该题已有的 AI 补全结果及 JSON 中的 `enrichment`，如需解答请重新补全并核对。不要自动入库。
 
 ## 免密钥回放与评分
 
-将附件解压到仓库根目录的 `dataset_a_vlm/`，使用 uv 和 Python 3.11。以下两种回放任选其一。启动后打开 <http://127.0.0.1:8765/>，点击「离线回放」下的样例。程序会核对 `predictions.jsonl` 中的唯一 ID 和 `images/<id>.png` 的 SHA-256。回放本身不调用模型，费用是原调用的估算值。
+将附件解压到仓库根目录的 `dataset_a_vlm/`，使用 uv 和 Python 3.11。以下回放任选其一。启动后打开 <http://127.0.0.1:8765/>，点击「离线回放」下的样例。程序会核对 `predictions.jsonl` 中的唯一 ID 和 `images/<id>.png` 的 SHA-256。回放本身不调用模型，若有费用，显示的是原调用的估算值。
 
-### 核对台：3 条带图回放
+### 核对台：CPU 切题或旧版视觉回放
 
-[核对台记录](results/desk.jsonl) 包含 3 条真实配图坐标记录及 004 的参考解答。将附件的 `images` 复制到新建的空目录，与旧实验文件分开：
+[CPU 切题示例](results/layout.jsonl) 可回放版面分析 + OCR 的结果，无需安装 Paddle。[旧版记录](results/desk.jsonl) 与录屏同为 `transcribe-figures-v2`，含 004、018 的配图、004 的参考解答和 015 的拒识结果，没有整题框。
 
 ```sh
 R=$(mktemp -d)
 cp -R dataset_a_vlm/images "$R/images"
-cp results/desk.jsonl "$R/predictions.jsonl"
+cp results/layout.jsonl "$R/predictions.jsonl"
+# 若回放旧版，将上一行替换为：cp results/desk.jsonl "$R/predictions.jsonl"
 VLM_REPLAY_DIR="$R" uv run app.py
 ```
 
@@ -39,7 +41,7 @@ uv run python dataset_a_vlm/eval.py --pred dataset_a_vlm/predictions.jsonl --gt 
 VLM_REPLAY_DIR=./dataset_a_vlm uv run app.py
 ```
 
-第一步新建 `predictions.jsonl`，不覆盖已有文件。不想写入给定数据目录时，可先将数据包复制到临时目录，再替换上述三条命令中的数据目录路径。规范化后官方总分约为 **0.9837**。这是 `transcribe-v1`、`low` 的历史结果，不代表当前 Web 配图、补全或高推理强度的表现。
+第一步新建 `predictions.jsonl`，不覆盖已有文件。不想写入给定数据目录时，可先将数据包复制到临时目录，再替换上述三条命令中的数据目录路径。规范化后官方总分约为 **0.9837**。这是 `transcribe-v1`、`low` 的历史结果，不代表当前 Web v3、CPU 切题、配图、补全或高推理强度的表现。
 
 ## 本地启动
 
@@ -75,15 +77,15 @@ done
 uv run analyze.py --dataset "$D" --pred small.jsonl full.jsonl
 ```
 
-CLI 不递归，每图一行，以去扩展名的文件名为 ID。顶层 `is_valid_question`、`question_count` 由 `questions` 派生；每题含 `stem` 和不带编号的 `options`，无选项时为 `[]`。转录或写日志失败会返回非零；此时检查输出，仍应对完整文件运行上面的官方评分命令，不删失败行。
+`infer.py` 不递归，每图一行，以去扩展名的文件名为 ID。顶层 `is_valid_question`、`question_count` 由 `questions` 派生；每题含 `stem` 和不带编号的 `options`，无选项时为 `[]`。转录或写日志失败会返回非零；此时检查输出，仍应对完整文件运行上面的官方评分命令，不删失败行。
 
 官方脚本与五项等权评分不改。关键项都在，选项顺序却可能全错。`analyze.py` 另查选项整组按序匹配率、漏题、耗时 P95 和成本覆盖率；反转参考选项只是合成探针，不是预测。受控对比和离线消融见实验报告。公开集仅 20 图，逐图调规则很容易过拟合；推广前需按来源隔离新样本，分层复核手写、多栏和密集公式。
 
 本地单测：`uv run python -m unittest discover -s tests`（有 Node.js 时也跑预览测试）。
 
-### CPU 对照
+### 本地 CPU：文字基线与版面分析 + OCR
 
-单独安装 PaddleOCR，下载并解压两份模型。Web 的 `PADDLE_MODELS_DIR` 和 CLI 的 `--models` 都指向两个 `*_infer` 文件夹的共同父目录。CPU 识别不调用 VLM，机器成本另计。
+单独安装 PaddleOCR，先下载并解压两种模式共用的检测和识别模型。Web 的 `PADDLE_MODELS_DIR` 和 CLI 的 `--models` 都指向各 `*_infer` 文件夹的共同父目录。CPU 识别不调用 VLM，机器成本另计。
 
 ```sh
 uv venv --python 3.11 .venv-ocr
@@ -95,16 +97,26 @@ tar -xf models/det.tar -C models
 tar -xf models/rec.tar -C models
 ```
 
-要在 Web 选择「PaddleOCR · CPU」，用安装了 Paddle 的解释器启动：
+装好这两个模型即可使用「Paddle · 文字基线」。要在 Web 选择「Paddle · 版面分析 + OCR」（`paddle-layout`），还需下载版面模型（约 131 MiB），确保 `PP-DocLayoutV4_infer` 与上述两个模型目录并列：
+
+```sh
+curl -fLo models/layout.tar https://paddle-model-ecology.bj.bcebos.com/paddlex/official_inference_model/paddle3.0.0/PP-DocLayoutV4_infer.tar
+tar -xf models/layout.tar -C models
+```
+
+版面模式结合版面检测和一次整页 OCR，按分栏、题号等规则切题并关联配图。有题时一律标为 `review`，请核对漏题、边界和配图归属。用安装了 Paddle 的解释器启动 Web：
 
 ```sh
 PADDLE_MODELS_DIR=./models .venv-ocr/bin/python app.py
 ```
 
-CPU 只做本地识别。若另配了视觉模型，CPU 识别后的 AI 补全仍用默认视觉模型的最高档，须确认联网，另行计费。要复现 CPU 批量对照，执行：
+CPU 只做本地识别。若另配了视觉模型，CPU 识别后的 AI 补全仍用默认视觉模型的最高档，须确认联网，另行计费。批量运行时按已安装的模型选择命令，输出文件须为新文件：
 
 ```sh
 D=./dataset_a_vlm
+# 版面分析 + OCR（含整题框与配图）
+.venv-ocr/bin/python layout_ocr.py --models models --images "$D/images" --output layout.jsonl
+# 文字基线与原始评分
 .venv-ocr/bin/python cpu_ocr.py --models models --images "$D/images" --output cpu.jsonl
 uv run python "$D/eval.py" --pred cpu.jsonl --gt "$D/ground_truth.jsonl"
 ```

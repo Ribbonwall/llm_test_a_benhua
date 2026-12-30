@@ -10,16 +10,20 @@
 
 ## 本地启动
 
-需要 uv、Python 3.11。实时识别需支持图片输入和 OpenAI 兼容 **Responses SSE** 的模型服务，只有 Chat Completions 不够。服务端会在地址后追加 `/responses`。在同一终端安全注入 `VLM_API_KEY`，不要写进仓库，再替换下列地址和模型名：
+主项目用 uv、Python 3.11，入口是 `uv run app.py`。推荐 `glm-5.3-flash`。请把示例地址换成获授权、支持图片输入和 OpenAI 兼容 **Responses SSE** 的网关（以 `/v1` 结尾，程序追加 `/responses`；仅支持 Chat Completions 不够）。在 Bash 中预设密钥，输入时不回显，不把密钥写入命令历史或仓库：
 
-```sh
+```bash
 export VLM_BASE_URL=https://example.com/v1
-export VLM_MODEL=your-vision-model
-export VLM_INPUT_USD_PER_M=1 VLM_OUTPUT_USD_PER_M=5
+export VLM_MODEL=glm-5.3-flash
+export VLM_INPUT_USD_PER_M=0.15 VLM_OUTPUT_USD_PER_M=0.5
+IFS= read -rs -p 'VLM_API_KEY: ' VLM_API_KEY; echo
+export VLM_API_KEY
 uv run app.py
 ```
 
-打开 <http://127.0.0.1:8765/>，拖入 PNG、JPEG 或 WebP（最多 10 MiB）。点击「开始识别」才会把处理后的图片发往模型服务，请只用获授权的图片。默认 full 长边上限 2048 像素，small 为 768。以上单价假设每百万输入、输出 token 分别为 1、5 美元，**不是厂商报价**。缺单价、缺用量或重试后总成本不明时显示「—」，不按零计。
+打开 <http://127.0.0.1:8765/>，拖入 PNG、JPEG 或 WebP（最多 10 MiB）。默认「完整 FULL」长边上限 2048 像素；推荐在界面手动选「精简 SMALL」（768 像素）。点击「开始识别」才会发送处理后的图片，请只用获授权的图片。
+
+[Flash 公开价](https://docs.z.ai/guides/overview/pricing)每百万 token 输入 0.15 美元、输出 0.5 美元。报告统一按输入 1、输出 5 美元做情景比较；复现该口径时先执行 `export VLM_INPUT_USD_PER_M=1 VLM_OUTPUT_USD_PER_M=5`。两者都是估算，实际费用以服务商账单为准。缺单价、缺用量或重试后总成本不明时显示「—」，不按零计。
 
 只看已有结果可免密钥启动：
 
@@ -47,6 +51,40 @@ CLI 不递归，每图一行，以去扩展名的文件名为 ID。顶层 `is_va
 
 官方脚本与五项等权评分不改。关键项都在，选项顺序却可能全错。`analyze.py` 另查选项整组按序匹配率、漏题、耗时 P95 和成本覆盖率；反转参考选项只是合成探针，不是预测。受控对比和离线消融见实验报告。公开集仅 20 图，逐图调规则很容易过拟合；推广前需按来源隔离新样本，分层复核手写、多栏和密集公式。
 
+本地单测：`uv run python -m unittest discover -s tests`（有 Node.js 时也跑预览测试）。
+
+### CPU 对照
+
+沿用上面的 `D`。单独安装 PaddleOCR，下载并解压两份模型；`--models` 指向两个 `*_infer` 文件夹的共同父目录。推理不调用 VLM，CPU 成本另计。
+
+```sh
+uv venv --python 3.11 .venv-ocr
+uv pip install --python .venv-ocr/bin/python paddleocr==3.8.0 paddlepaddle==3.3.1
+mkdir -p models
+curl -fLo models/det.tar https://paddle-model-ecology.bj.bcebos.com/paddlex/official_inference_model/paddle3.0.0/PP-OCRv6_small_det_infer.tar
+curl -fLo models/rec.tar https://paddle-model-ecology.bj.bcebos.com/paddlex/official_inference_model/paddle3.0.0/PP-OCRv6_small_rec_infer.tar
+tar -xf models/det.tar -C models
+tar -xf models/rec.tar -C models
+.venv-ocr/bin/python cpu_ocr.py --models models --images "$D/images" --output cpu.jsonl
+uv run python "$D/eval.py" --pred cpu.jsonl --gt "$D/ground_truth.jsonl"
+```
+
+### Judge 辅助复核（可选）
+
+这是离线批处理，不会自动触发，但执行时**会联网发送题图与预测并产生费用**。仅在获授权后运行。须主动设置与转录不同的 `JUDGE_MODEL`、专用 `JUDGE_BASE_URL`，并按上面的隐藏输入方式预设 `JUDGE_API_KEY`。以下只在子进程中覆盖配置；用真实样本 ID 替换 `--ids` 后的示例，先跑小集。
+
+```bash
+(
+  [[ "${JUDGE_MODEL:?请指定评测模型}" != "${VLM_MODEL:?请保留转录模型名}" ]] || exit 1
+  export VLM_MODEL="$JUDGE_MODEL"
+  export VLM_BASE_URL="${JUDGE_BASE_URL:?请指定评测网关}"
+  export VLM_API_KEY="${JUDGE_API_KEY:?请预设评测密钥}"
+  uv run judge.py --images "$D/images" --pred small.jsonl --output judge.jsonl --ids img01 img02
+)
+```
+
+`pending` 只标记待人工核对的疑点，Judge 结果不得写入 GT，也不替代官方评分。
+
 ## 出错时怎么查
 
 1. 局部不清且模型标疑时为 `review`，对照原图；非题或严重残缺返回空题组时为 `rejected`，建议重拍。断流、非法 JSON、字段异常或超时为 `error`，不采纳半截结果。后两类都可能是零题，不能把服务故障算作正确拒识。
@@ -57,8 +95,10 @@ CLI 不递归，每图一行，以去扩展名的文件名为 ID。顶层 `is_va
 
 预算降至 1/5，优先压模型调用成本：先去重，再测清晰单题走 small、密集公式保留 full。缩图不等于总价降五倍，输出仍计费；若超支，试更便宜的模型，以漏题和关键符号错误率决定能否替换，不撤校验。
 
-日均 10 万图约 1.16 图/秒。假设每图耗时 10 秒、输入 1500、输出 500 token，均匀到达需约 12 个在途请求、约 14 万 token/分钟，按上述单价约 400 美元/日，未含峰值和重试。当前串行 CLI 无法承载；先核实模型限额，再用有界队列控并发，监测积压和 429。
+日均 10 万图约 1.16 图/秒。假设每图耗时 10 秒、输入 1500、输出 500 token，均匀到达需约 12 个在途请求、约 14 万 token/分钟，按报告的输入 1、输出 5 美元单价估算约 400 美元/日，未含峰值和重试。当前串行 CLI 无法承载；先核实模型限额，再用有界队列控并发，监测积压和 429。
 
 ## AI 使用说明
 
-候选人明确要求从空仓重新跑，不复用旧项目。AI 参与设计、编码、实验与审查。未沿用 AI 初版的两项做法：逐条正则去编号会误删 `A、C` 这类正文，改为整组选项从 A 连续、样式一致且通过歧义检查才去标；固定等 1 秒可能反复撞限，改为仅首次 429 按数字型 `Retry-After` 等待，缺失或无法解析才回退 1 秒。最多重试一次，两次共用 90 秒总预算；等待超过 30 秒或剩余时间不足就停止。
+候选人要求从空仓重跑，不复用旧项目。为权衡成本与录题质量，而非只追求分数，候选人选择了极低成本的 CPU 对照，测试 Sol 和 Astra，增加 Judge 仅辅助找错，并用 Markdown 和 KaTeX 方便人工核对。AI 参与设计、编码、实验与审查。
+
+未沿用 AI 初版的两项做法：逐条正则去编号会误删 `A、C` 这类正文，改为整组选项从 A 连续、样式一致且通过歧义检查才去标；固定等 1 秒可能反复撞限，改为仅首次 429 按数字型 `Retry-After` 等待，缺失或无法解析才回退 1 秒。最多重试一次，两次共用 90 秒总预算；等待超过 30 秒或剩余时间不足就停止。

@@ -183,3 +183,22 @@ figcaption button { min-height: 30px; padding: 0 7px; font-size: .8rem; }
   dl { column-gap: 6px; font-size: .88rem; }
   dt { font-size: .73rem; }
 }
+#questionBox { position: absolute; pointer-events: none; outline: 2px solid var(--teal); background: #22897212; }
+#questionNav { position: relative; display: flex; flex: none; gap: 6px; overflow-x: auto; padding: 6px 12px; scrollbar-width: thin; border-bottom: 1px solid var(--line); background: white; }
+.jump { min-width: 34px; min-height: 34px; padding: 0 8px; }
+#questionNav .jump[aria-current=true] { background: var(--teal); color: white; }
+article[aria-current=true] { border-color: #72a396; }
+.question-head .question-number { font-weight: bold; background: #edf5f0; padding-inline: 8px; }
+.slice { margin-bottom: 8px; background: #edf5f0; border-radius: 7px; color: var(--teal); font-size: .86rem; }
+.slice summary { cursor: pointer; padding: 7px 10px; font-weight: 600; }
+.slice-tools { display: flex; justify-content: end; gap: 6px; padding: 8px; }
+.slice-tools button { min-height: 34px; padding-inline: 9px; }
+.slice-preview canvas { max-height: none; }
+.slice summary:focus-visible { outline-offset: -2px; }
+@media (max-width: 800px) {
+  #result { overflow: clip; }
+  #questionNav { position: sticky; top: 0; z-index: 1; }
+  article { scroll-margin-top: 62px; }
+  .jump, .slice-tools button { min-height: 44px; min-width: 44px; }
+  .slice summary { padding-block: 11px; }
+}

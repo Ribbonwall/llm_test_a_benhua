@@ -17,7 +17,9 @@ class Element {
   }
   replaceChildren(...nodes) { this.children = []; this.append(...nodes); }
   querySelectorAll() { return []; }
-  scrollIntoView() {}
+  scrollIntoView() { this.scrolled = true; }
+  toBlob(callback, type) { callback({type}); }
+  click() { downloads.push(this.download); }
   focus() {}
   setPointerCapture() {}
   getContext() { return {drawImage: (...args) => { this.drawn = args; }}; }
@@ -31,6 +33,7 @@ class Element {
   }
   querySelector() { return this.all('mstyle').find(n => n.mathcolor === '#cc0000'); }
 }
+const downloads = [];
 const page = new Map();
 function select(selector) {
   if (!page.has(selector)) page.set(selector, new Element(selector));
@@ -39,8 +42,13 @@ function select(selector) {
 const context = {
   MathMLElement: class {},
   URLSearchParams,
+  URL: {
+    createObjectURL(blob) { assert.equal(blob.type, 'image/png'); return 'blob:stub'; },
+    revokeObjectURL() {},
+  },
+  setTimeout: callback => callback(),
   fetch: async path => ({ok: true, json: async () => path === '/api/methods' ?
-    {models: ['glm', 'gpt'], default_model: 'gpt', cpu: true,
+    {models: ['glm', 'gpt'], default_model: 'gpt', cpu: true, layout: true,
       efforts: {glm: ['low', 'medium', 'high'], gpt: ['low', 'medium', 'high', 'xhigh', 'ultra']}} : []}),
   FileReader: class {
     readAsDataURL(image) { this.result = 'data:image/png;base64,' + image; this.onload(); }
@@ -122,6 +130,9 @@ async function workflow() {
   const model = select('#model'), effort = select('#effort');
   assert.equal(model.value, 'gpt');
   assert.equal(model.children.at(-1).value, 'paddle-cpu');
+  assert.match(model.children.at(-1).textContent, /文字基线/);
+  assert.equal(model.children.at(-2).value, 'paddle-layout');
+  assert.equal(model.children.at(-2).textContent, 'Paddle · 版面分析 + OCR');
   assert.deepEqual(effort.children.map(option => option.value), ['low', 'medium', 'high', 'xhigh', 'ultra']);
   assert.equal(effort.value, 'ultra');
   assert.equal(context.completionSettings().effort, 'ultra');
@@ -137,14 +148,62 @@ async function workflow() {
   photo.naturalHeight = 600;
   photo.getBoundingClientRect = () => ({left: -100, top: 40, width: 400, height: 300});
   context.reset('', '');
-  const first = {question_id: 'existing', order: 1, stem: '题一', options: []};
+  const frame = select('#viewport'), box = select('#questionBox'), nav = select('#questionNav');
+  Object.assign(frame, {clientWidth: 400, clientHeight: 300, scrollTop: 30, scrollLeft: 50});
+  frame.getBoundingClientRect = () => ({left: 10, top: 20});
+  box.getBoundingClientRect = () => ({left: 250, top: 420, width: 200, height: 100});
+  const first = {question_id: 'existing', order: 1, stem: '题一', options: [], bbox: [100, 100, 950, 400],
+    figures: [{bbox: [110, 110, 230, 240], caption: '图甲'}, {bbox: [310, 120, 450, 260], caption: ''}]};
   const question = {stem: '求值', options: []};
   const replay = {id: 'old', status: 'ok', questions: [first, question], meta: {image_sha256: 'digest'}};
   context.render(replay, true, 'original');
   assert.doesNotMatch(select('#status').textContent, /思考强度|ultra|low/);
   assert.equal(first.question_id, 'existing');
-  const article = select('#cards').all('article')[1];
+  const [one, article] = select('#cards').all('article');
+  assert.equal(nav.children.length, 2);
+  assert.equal(nav.hidden, false);
+  assert.equal(frame.scrollLeft, 190);
+  assert.equal(frame.scrollTop, 330);
+  assert.equal(box.hidden, false);
+  assert.equal(box.style.width, '85%');
+  select('#plus').onclick();
+  assert.equal(box.style.height, '30%');
+  assert.match(one.textContent, /自动配图 1 · 图甲.*自动配图 2/);
+  assert.equal(one.all('canvas').length, 2);
+  const slice = one.all('details')[0];
+  slice.open = true;
+  slice.ontoggle();
+  assert.match(slice.textContent, /整题切片 · 自动切分.*重新框选/);
+  assert.deepEqual(slice.all('canvas')[0].drawn.slice(1), [80, 60, 680, 180, 0, 0, 680, 180]);
+  slice.all('button').find(n => n.className === 'slice-download').onclick();
+  one.all('button').filter(n => n.className === 'download')[1].onclick();
+  assert.deepEqual(downloads, ['第 1 题-整题.png', '第 1 题-配图2.png']);
+  nav.children[1].onclick();
+  assert.equal(article.scrolled, true);
+  assert.equal(box.hidden, true);
+  assert.equal(nav.children[0]['aria-current'], 'false');
+  assert.equal(nav.children[1]['aria-current'], 'true');
+  one.all('button').find(n => n.className === 'question-number').onclick();
+  assert.equal(box.hidden, false);
+  assert.equal(select('#original').scrolled, true);
   const action = name => article.all('button').find(n => n.className === name).onclick();
+  action('question-number');
+  const missing = article.all('details')[0];
+  assert.equal(missing.open, true);
+  missing.ontoggle();
+  assert.match(missing.textContent, /暂无题框.*补框/);
+  assert.equal(missing.all('canvas').length, 0);
+  action('slice-edit');
+  assert.match(select('#cropHint').textContent, /整题/);
+  photo.onpointerdown({button: 0, preventDefault() {}, pointerId: 5, clientX: -200, clientY: 100});
+  photo.onpointerup({pointerId: 5, clientX: 400, clientY: 310});
+  assert.deepEqual(Array.from(question.bbox), [0, 200, 1000, 900]);
+  assert.equal(box.style.top, '20%');
+  assert.equal(box.hidden, false);
+  assert.match(missing.textContent, /手动框选.*重新框选/);
+  assert.equal(select('dialog code').textContent, JSON.stringify(replay, null, 2));
+  missing.open = false;
+  missing.ontoggle();
   action('crop');
   select('#cancelCrop').onclick();
   assert.ok(select('#cropPrompt').hidden);
@@ -153,6 +212,7 @@ async function workflow() {
   photo.onpointerup({pointerId: 1, clientX: 0, clientY: 70});
   assert.deepEqual(Array.from(question.figures[0].bbox), [250, 100, 750, 500]);
   assert.deepEqual(article.all('canvas')[0].drawn.slice(1), [200, 60, 400, 240, 0, 0, 400, 240]);
+  assert.match(article.textContent, /手工补图 1/);
   const calls = [];
   const answer = {status: 'review', answer: '**答**', explanation: '$x$', knowledge_points: ['代数'], meta: {cost_usd: 0.1}};
   context.fetch = async (path, init) => {
@@ -174,6 +234,19 @@ async function workflow() {
     question: {question_id: 'old#2', order: 2, stem: '求值', options: [], figures: [{bbox: [250, 100, 750, 500], caption: ''}]}});
   assert.equal(article.all('math').length, 1);
   assert.match(article.textContent, /补全费用 \$0.1/);
+  missing.open = true;
+  missing.ontoggle();
+  action('slice-edit');
+  select('#cancelCrop').onclick();
+  assert.deepEqual(Array.from(question.bbox), [0, 200, 1000, 900]);
+  action('slice-edit');
+  photo.onpointerdown({button: 0, preventDefault() {}, pointerId: 6, clientX: -100, clientY: 40});
+  photo.onpointerup({pointerId: 6, clientX: 300, clientY: 310});
+  assert.deepEqual(Array.from(question.bbox), [0, 0, 1000, 900]);
+  assert.equal(question.enrichment, answer);
+  assert.equal(select('dialog code').textContent, JSON.stringify(replay, null, 2));
+  missing.open = false;
+  missing.ontoggle();
   await action('enrich');
   assert.equal(question.enrichment, answer);
   assert.match(article.textContent, /重试补全/);
@@ -225,6 +298,27 @@ async function workflow() {
   model.onchange();
   await select('#parse').onsubmit({preventDefault() {}});
   assert.equal(calls.at(-1)[0], '/api/parse?profile=small&model=paddle-cpu&effort=low');
+  assert.ok(box.hidden && nav.hidden && !nav.children.length);
+  model.value = 'paddle-layout';
+  model.onchange();
+  assert.equal(effort.value, 'low');
+  assert.ok(effort.disabled && select('fieldset').disabled);
+  assert.equal(context.completionSettings().model, 'gpt');
+  assert.equal(context.completionSettings().effort, 'ultra');
+  await select('#parse').onsubmit({preventDefault() {}});
+  assert.equal(calls.at(-1)[0], '/api/parse?profile=small&model=paddle-layout&effort=low');
+  for (const bbox of [null, [0, 0, 1001, 90], [100, 20, 90, 40]]) {
+    context.reset('', '');
+    context.render({status: 'ok', questions: [{stem: '无框', options: [], bbox}],
+      meta: {model: 'paddle-layout', profile: 'small', effort: 'low'}});
+    assert.ok(box.hidden && nav.hidden);
+    assert.match(select('#cards').textContent, /暂无题框/);
+    assert.doesNotMatch(select('#status').textContent, /思考强度|精简/);
+  }
+  context.fetch = async () => ({ok: true, json: async () => ({models: [], cpu: true})});
+  await context.methods();
+  assert.deepEqual(model.children.map(option => option.value), ['paddle-cpu']);
+  assert.equal(context.completionSettings().model, '');
 }
 workflow().then(() => {
   context.katex = undefined;

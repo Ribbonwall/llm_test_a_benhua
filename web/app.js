@@ -3,6 +3,11 @@ const form = $('#parse'), file = $('#file'), submit = $('#submit');
 const photo = $('#photo'), viewport = $('#viewport'), cards = $('#cards');
 const dialog = $('dialog'), jsonCode = $('dialog code'), statusLine = $('#status');
 const model = $('#model'), effort = $('#effort');
+const questionBox = $('#questionBox'), questionNav = $('#questionNav');
+const paddleLabels = new Map([
+  ['paddle-layout', 'Paddle · 版面分析 + OCR'],
+  ['paddle-cpu', 'Paddle · 文字基线'],
+]);
 const effortLabels = {low: '低 · Low', medium: '中 · Medium', high: '高 · High', xhigh: '超高 · XHigh', ultra: '极高 · Ultra'};
 let efforts = {}, defaultModel = '', upload = null, busy = false, zoom = 1;
 
@@ -21,30 +26,30 @@ function actionButton(className, text, onClick) {
 }
 
 function completionSettings() {
-  if (model.value === 'paddle-cpu') return {model: defaultModel, effort: efforts[defaultModel]?.at(-1)};
+  if (paddleLabels.has(model.value)) return {model: defaultModel, effort: efforts[defaultModel]?.at(-1)};
   return {model: model.value, effort: effort.value};
 }
 
 function updateControls() {
-  const cpu = model.value === 'paddle-cpu';
+  const paddle = paddleLabels.has(model.value);
   submit.disabled = busy || !upload || !model.value;
   model.disabled = busy || !model.value;
-  effort.disabled = $('fieldset').disabled = busy || cpu || !model.value;
+  effort.disabled = $('fieldset').disabled = busy || paddle || !model.value;
   const settings = completionSettings();
   for (const label of document.querySelectorAll('.completion-settings')) {
     label.textContent = settings.model ? `联网补全 · ${settings.model} / ${settings.effort} · 另计费` : '补全模型暂不可用';
   }
-  for (const action of document.querySelectorAll('#cards button')) {
+  for (const action of document.querySelectorAll('#cards button, #questionNav button')) {
     action.disabled = busy || (action.classList.contains('enrich') && !settings.model);
   }
 }
 
 function resetEffort() {
-  const cpu = model.value === 'paddle-cpu';
-  const levels = cpu ? ['low'] : efforts[model.value] || [];
+  const paddle = paddleLabels.has(model.value);
+  const levels = paddle ? ['low'] : efforts[model.value] || [];
   effort.replaceChildren();
   for (const level of levels) {
-    const option = node('option', '', cpu ? '不适用' : effortLabels[level] || level);
+    const option = node('option', '', paddle ? '不适用' : effortLabels[level] || level);
     option.value = level;
     effort.append(option);
   }
@@ -61,12 +66,13 @@ async function methods() {
     const data = await response.json();
     efforts = data.efforts || {};
     const names = data.models.filter(name => efforts[name]?.length);
+    if (data.layout) names.push('paddle-layout');
     if (data.cpu) names.push('paddle-cpu');
     if (!names.length) throw new Error();
     defaultModel = efforts[data.default_model]?.length ? data.default_model : '';
     model.replaceChildren();
     for (const name of names) {
-      const option = node('option', '', name === 'paddle-cpu' ? 'PaddleOCR · CPU' : name);
+      const option = node('option', '', paddleLabels.get(name) || name);
       option.value = name;
       model.append(option);
     }
@@ -87,6 +93,7 @@ function fit(scale) {
   $('#fit').textContent = zoom === 1 ? '适应' : `${zoom * 100}%`;
   $('#minus').disabled = zoom <= 0.5;
   $('#plus').disabled = zoom >= 4;
+  if (!crop) centerQuestion();
 }
 new ResizeObserver(() => { if (!viewport.hidden) fit(zoom); }).observe(viewport);
 $('#minus').onclick = () => fit(zoom - 0.5);
@@ -115,6 +122,8 @@ const formulaWidths = new ResizeObserver(entries => {
 function reset(title, help) {
   formulaWidths.disconnect();
   cards.replaceChildren();
+  questionNav.replaceChildren();
+  questionNav.hidden = questionBox.hidden = true;
   cards.hidden = $('#json').disabled = true;
   $('#blank').hidden = false;
   $('#title').textContent = title;
@@ -276,11 +285,11 @@ function syncJson(row) {
 const selection = $('#selection'), promptBar = $('#cropPrompt');
 let crop = null, drag = null;
 
-function startCrop(title, action, save) {
+function startCrop(title, action, save, target = '配图') {
   if (busy) return;
   lock(true);
   crop = {action, save};
-  $('#cropHint').textContent = `${title} · 在原图上拖动框选配图，可先放大`;
+  $('#cropHint').textContent = `${title} · 在原图上拖动框选${target}，可先放大`;
   promptBar.hidden = false;
   photo.className = 'drawing';
   $('#cancelCrop').focus({preventScroll: true});
@@ -322,8 +331,7 @@ photo.onpointermove = event => {
   const [x, y] = point(event), [a, b] = drag.start;
   const x1 = Math.min(x, a), y1 = Math.min(y, b), w = Math.abs(x - a), h = Math.abs(y - b);
   drag.bbox = [x1, y1, x1 + w, y1 + h];
-  Object.assign(selection.style, {left: `${x1 / 10}%`, top: `${y1 / 10}%`, width: `${w / 10}%`, height: `${h / 10}%`});
-  selection.hidden = false;
+  showBox(selection, drag.bbox);
 };
 photo.onpointerup = event => {
   if (!drag || drag.id !== event.pointerId) return;
@@ -341,10 +349,30 @@ photo.onlostpointercapture = photo.onpointercancel = event => {
   if (drag?.id === event.pointerId) cancelDrag();
 };
 
+function validBox(box) {
+  return Array.isArray(box) && box.length === 4 && box.every(n => Number.isFinite(n) && n >= 0 && n <= 1000)
+    && box[0] < box[2] && box[1] < box[3];
+}
+
+// Both overlays are children of the image-sized sheet, not the scrolling viewport.
+function showBox(overlay, box) {
+  overlay.hidden = !validBox(box);
+  if (overlay.hidden) return;
+  const [x1, y1, x2, y2] = box;
+  Object.assign(overlay.style, {left: `${x1 / 10}%`, top: `${y1 / 10}%`,
+    width: `${(x2 - x1) / 10}%`, height: `${(y2 - y1) / 10}%`});
+}
+
+function centerQuestion() {
+  if (questionBox.hidden) return;
+  const frame = viewport.getBoundingClientRect(), box = questionBox.getBoundingClientRect();
+  viewport.scrollLeft += box.left - frame.left - Math.max(12, (viewport.clientWidth - box.width) / 2);
+  viewport.scrollTop += box.top - frame.top - Math.max(12, (viewport.clientHeight - box.height) / 2);
+}
+
 function cropCanvas(bbox, label) {
-  if (!Array.isArray(bbox) || bbox.length !== 4 || !bbox.every(n => Number.isFinite(n) && n >= 0 && n <= 1000)) return null;
+  if (!validBox(bbox)) return null;
   const [x1, y1, x2, y2] = bbox;
-  if (x1 >= x2 || y1 >= y2) return null;
   const w = photo.naturalWidth, h = photo.naturalHeight;
   const left = Math.floor(x1 * w / 1000), top = Math.floor(y1 * h / 1000);
   const canvas = node('canvas');
@@ -358,7 +386,7 @@ function cropCanvas(bbox, label) {
   return canvas;
 }
 
-function downloadFigure(canvas, name) {
+function downloadPng(canvas, name) {
   canvas.toBlob(blob => {
     if (!blob) return;
     const link = node('a');
@@ -369,14 +397,62 @@ function downloadFigure(canvas, name) {
   }, 'image/png');
 }
 
-function figurePanel(question, row, title, onEdit) {
+function slicePanel(question, row, title, activate) {
+  const panel = node('details', 'slice'), summary = node('summary');
+  const preview = node('div', 'slice-preview'), tools = node('div', 'slice-tools');
+  const edit = actionButton('slice-edit', '', () => {
+    if (busy) return;
+    activate();
+    startCrop(title, edit, bbox => {
+      // Whole-question crops are local previews, not inputs to answer generation.
+      question.bbox = bbox;
+      syncJson(row);
+      describe('手动框选');
+      draw();
+      activate();
+    }, '整题（含选项和配图）');
+  });
+  function describe(source) {
+    summary.textContent = `整题切片 · ${source}`;
+    edit.textContent = validBox(question.bbox) ? '重新框选' : '补框';
+  }
+  function draw() {
+    preview.replaceChildren();
+    tools.replaceChildren(edit);
+    if (!panel.open || !validBox(question.bbox)) return;
+    const canvas = cropCanvas(question.bbox, `${title}整题切片`);
+    preview.append(canvas || '无法生成切片');
+    if (canvas) {
+      const download = actionButton('slice-download', '下载 PNG', () => downloadPng(canvas, `${title}-整题.png`));
+      download.disabled = busy;
+      tools.append(download);
+    }
+  }
+  describe(validBox(question.bbox) ? '自动切分' : '暂无题框');
+  panel.append(summary, preview, tools);
+  panel.ontoggle = () => {
+    if (panel.open && !busy) activate();
+    draw();
+  };
+  return panel;
+}
+
+function figurePanel(question, row, title, onEdit, activate) {
+  // Keep the API's strict {bbox, caption} figure shape intact.
+  const manual = new WeakSet();
   const panel = node('section', 'figures');
   panel.setAttribute('aria-label', `${title}配图`);
-  const action = actionButton('crop', '框选配图', () => startCrop(title, action, bbox => {
-    (question.figures ??= []).push({bbox, caption: ''});
-    changed();
-    panel.scrollLeft = panel.scrollWidth;
-  }));
+  const action = actionButton('crop', '框选配图', () => {
+    if (busy) return;
+    activate();
+    startCrop(title, action, bbox => {
+      const figure = {bbox, caption: ''};
+      manual.add(figure);
+      (question.figures ??= []).push(figure);
+      changed();
+      panel.scrollLeft = panel.scrollWidth;
+    });
+  });
   function changed() {
     draw();
     onEdit();
@@ -387,10 +463,11 @@ function figurePanel(question, row, title, onEdit) {
     if (!question.figures?.length) panel.append(node('p', '', '暂无配图 · 可从原图框选'));
     for (const [i, figure] of (question.figures || []).entries()) {
       const item = node('figure');
-      const label = figure.caption || `配图 ${i + 1}`;
+      const source = manual.has(figure) ? '手工补图' : '自动配图';
+      const label = `${source} ${i + 1}${figure.caption ? ` · ${figure.caption}` : ''}`;
       const canvas = cropCanvas(figure.bbox, label);
       const info = node('figcaption', '', label);
-      if (canvas) info.append(actionButton('download', '下载 PNG', () => downloadFigure(canvas, `${title}-配图${i + 1}.png`)));
+      if (canvas) info.append(actionButton('download', '下载 PNG', () => downloadPng(canvas, `${title}-配图${i + 1}.png`)));
       info.append(actionButton('remove', '删除', () => {
         if (busy) return;
         question.figures.splice(i, 1);
@@ -501,8 +578,11 @@ function render(row, replay, image = upload) {
   const {status, questions, meta = {}} = row;
   const labels = {ok: '识别完成', review: '需要复核', rejected: '已拒识', error: '识别异常'};
   const source = replay ? '离线回放' : '实时识别';
-  const profile = meta.model === 'paddle-cpu' ? null : {full: '完整', small: '精简'}[meta.profile];
+  const paddle = paddleLabels.get(meta.model);
+  const profile = paddle ? null : {full: '完整', small: '精简'}[meta.profile];
   let previewFailed = false;
+  questionNav.hidden = questions.length < 2;
+  let current;
   for (const [i, question] of questions.entries()) {
     if (replay && row.id) {
       question.question_id ??= `${row.id}#${i + 1}`;
@@ -512,11 +592,39 @@ function render(row, replay, image = upload) {
     const heading = node('div', 'question-head');
     const title = `第 ${i + 1} 题`;
     const completion = completionPanel(question, row, title, replay, image);
-    const figures = figurePanel(question, row, title, completion.figuresChanged);
-    heading.append(node('h3', '', title), figures.action, completion.action);
+    const jump = actionButton('jump', `${i + 1}`, () => {
+      activate();
+      card.scrollIntoView({block: 'start'});
+    });
+    jump.setAttribute('aria-label', title);
+    questionNav.append(jump);
+    function activate() {
+      current?.card.setAttribute('aria-current', 'false');
+      current?.jump.setAttribute('aria-current', 'false');
+      current = {card, jump};
+      card.setAttribute('aria-current', 'true');
+      jump.setAttribute('aria-current', 'true');
+      if (!questionNav.hidden) {
+        questionNav.scrollLeft = jump.offsetLeft - (questionNav.clientWidth - jump.offsetWidth) / 2;
+      }
+      showBox(questionBox, question.bbox);
+      centerQuestion();
+    }
+    const slice = slicePanel(question, row, title, activate);
+    const number = actionButton('question-number', title, () => {
+      activate();
+      if (questionBox.hidden) slice.open = true;
+      else $('#original').scrollIntoView({block: 'nearest'});
+    });
+    number.title = '在原图核对题框，无框时展开补框';
+    const h3 = node('h3');
+    h3.append(number);
+    const figures = figurePanel(question, row, title, completion.figuresChanged, activate);
+    heading.append(h3, figures.action, completion.action);
+    if (!i) activate();
     const stem = node('div', 'stem');
     if (renderQuestionText(stem, question.stem)) previewFailed = true;
-    card.append(heading, node('p', 'completion-settings'), figures.panel, stem);
+    card.append(heading, node('p', 'completion-settings'), slice, figures.panel, stem);
     if (question.options.length) {
       const options = document.createElement('ol');
       options.type = 'A';
@@ -539,8 +647,8 @@ function render(row, replay, image = upload) {
   $('#action').textContent = !replay && status === 'error' ? '重试识别' : replay ? '开始识别' : '重新识别';
   const message = status === 'ok' ? `共 ${questions.length} 题` : row.notice;
   const warning = previewFailed ? '部分内容无法预览，已显示原文。' : '';
-  const reasoning = meta.effort ? `思考强度 ${meta.effort}` : '';
-  note([source, meta.model, profile, reasoning, labels[status], message, warning].filter(Boolean).join(' · '), status);
+  const reasoning = meta.effort && !paddle ? `思考强度 ${meta.effort}` : '';
+  note([source, paddle || meta.model, profile, reasoning, labels[status], message, warning].filter(Boolean).join(' · '), status);
   if (meta.elapsed_ms != null) $('#elapsed').textContent = `${(meta.elapsed_ms / 1000).toFixed(2)} s`;
   if (meta.cost_usd != null) $('#cost').textContent = `$${meta.cost_usd.toLocaleString('en-US', {maximumSignificantDigits: 5})}`;
   $('#tokens').textContent = `${meta.input_tokens ?? '—'} / ${meta.output_tokens ?? '—'}`;
@@ -554,7 +662,7 @@ async function select(image, id = null) {
   if (busy) return;
   lock(true);
   upload = null;
-  reset('等待录入', '识别后可核对题干、框选配图，按题补答案与解析。');
+  reset('等待录入', '识别后可查看整题切片、核对配图，按题补答案与解析。');
   $('#action').textContent = '开始识别';
   for (const button of $('#samples').children) button.setAttribute('aria-pressed', button.textContent === id);
   if (photo.src) URL.revokeObjectURL(photo.src);
@@ -612,7 +720,7 @@ form.onsubmit = async event => {
   try {
     const query = new URLSearchParams({
       profile: form.elements.profile.value, model: model.value,
-      effort: model.value === 'paddle-cpu' ? 'low' : effort.value,
+      effort: paddleLabels.has(model.value) ? 'low' : effort.value,
     });
     const response = await fetch(`/api/parse?${query}`, {method: 'POST', body: upload});
     if (!response.ok) throw new Error();

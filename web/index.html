@@ -83,6 +83,7 @@
           <div id="viewport" role="region" aria-label="题图预览，可滚动" tabindex="0" hidden>
             <div id="sheet">
               <img id="photo" alt="待核对的题目原图" draggable="false">
+              <div id="questionBox" aria-hidden="true" hidden></div>
               <div id="selection" hidden></div>
             </div>
           </div>
@@ -100,6 +101,7 @@
           <button id="json" type="button" disabled><b aria-hidden="true">{ }</b> 查看 JSON</button>
         </div>
         <div id="status" role="status"></div>
+        <nav id="questionNav" aria-label="按题核对" hidden></nav>
         <div class="center" id="blank">
           <svg width="78" height="78" viewBox="0 0 78 78" aria-hidden="true">
             <circle cx="39" cy="39" r="39" fill="#edf3ef"/>
@@ -109,7 +111,7 @@
             </g>
           </svg>
           <h3 id="title">等待录入</h3>
-          <p id="help">识别后可核对题干、框选配图，按题补答案与解析。</p>
+          <p id="help">识别后可查看整题切片、核对配图，按题补答案与解析。</p>
           <progress hidden aria-label="正在识别"></progress>
         </div>
         <div id="cards" role="region" aria-label="题干和选项" tabindex="0" hidden></div>

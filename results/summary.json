@@ -1,0 +1,317 @@
+{
+  "dataset": "dataset_a_vlm",
+  "images": 20,
+  "questions": 21,
+  "vlm": {
+    "profile": "small",
+    "max_edge_px": 768,
+    "interval_s": 6,
+    "reasoning_effort": "low",
+    "prompt_version": "transcribe-v1",
+    "reference_usd_per_million_tokens": {
+      "input": 1,
+      "output": 5
+    },
+    "common_success_images": 16,
+    "excluded_ids": [
+      "a_pub_006",
+      "a_pub_007",
+      "a_pub_014",
+      "a_pub_015"
+    ],
+    "same_source_image_sha256_and_prompt_version": true,
+    "offline_tex_extra_calls": 0
+  },
+  "runs": [
+    {
+      "model": "PP-OCRv6_small_det+PP-OCRv6_small_rec",
+      "status_counts": {
+        "ok": 0,
+        "review": 15,
+        "rejected": 5,
+        "error": 0
+      },
+      "error_ids": {},
+      "rejection": {
+        "hits": 2,
+        "total": 2,
+        "successful_responses": 2
+      },
+      "success_ms": {
+        "n": 20,
+        "mean": 1761.85,
+        "p50": 1853,
+        "p95": 3177
+      },
+      "cpu": {
+        "device": "M1 Pro",
+        "threads": 4,
+        "input": "original",
+        "startup_ms": 24414,
+        "wall_ms": 59702,
+        "assumed_usd_per_machine_hour": 0.1
+      },
+      "cost_estimate": {
+        "coverage": 1.0,
+        "usd_per_image": 4.89403e-05,
+        "usd_per_image_with_startup_and_io": 8.29194e-05
+      },
+      "raw": {
+        "official": {
+          "valid_json_rate": 1.0,
+          "validity_f1": 0.7402597402597402,
+          "question_count_acc": 0.7,
+          "stem_similarity": 0.5584230960371926,
+          "key_term_recall": 0.65,
+          "overall_score": 0.7297365672593865
+        },
+        "ordered_options_matched": 4,
+        "ordered_options_total": 12
+      }
+    },
+    {
+      "model": "glm-5.3-flash",
+      "status_counts": {
+        "ok": 18,
+        "review": 0,
+        "rejected": 2,
+        "error": 0
+      },
+      "error_ids": {},
+      "rejection": {
+        "hits": 2,
+        "total": 2,
+        "successful_responses": 2
+      },
+      "success_ms": {
+        "n": 20,
+        "mean": 2189.85,
+        "p50": 2184,
+        "p95": 2978
+      },
+      "cost_estimate": {
+        "coverage": 1.0,
+        "known_input_tokens": 14776,
+        "known_output_tokens": 1804,
+        "reference_usd_per_known_image": 0.0011898,
+        "z_ai_no_cache": {
+          "source": "https://docs.z.ai/guides/overview/pricing",
+          "input_usd_per_million": 0.15,
+          "output_usd_per_million": 0.5,
+          "usd_per_image": 0.00015592
+        }
+      },
+      "raw": {
+        "official": {
+          "valid_json_rate": 1.0,
+          "validity_f1": 1.0,
+          "question_count_acc": 1.0,
+          "stem_similarity": 0.9861342752399599,
+          "key_term_recall": 0.825,
+          "overall_score": 0.962226855047992
+        },
+        "ordered_options_matched": 7,
+        "ordered_options_total": 12,
+        "official_common_success": {
+          "valid_json_rate": 1.0,
+          "validity_f1": 1.0,
+          "question_count_acc": 1.0,
+          "stem_similarity": 0.9841053290095078,
+          "key_term_recall": 0.8018867924528302,
+          "overall_score": 0.9571984242924676
+        }
+      },
+      "offline_tex": {
+        "official": {
+          "valid_json_rate": 1.0,
+          "validity_f1": 1.0,
+          "question_count_acc": 1.0,
+          "stem_similarity": 0.9849311094098694,
+          "key_term_recall": 0.9333333333333333,
+          "overall_score": 0.9836528885486405
+        },
+        "ordered_options_matched": 11,
+        "ordered_options_total": 12,
+        "official_common_success": {
+          "valid_json_rate": 1.0,
+          "validity_f1": 1.0,
+          "question_count_acc": 1.0,
+          "stem_similarity": 0.9827016355410687,
+          "key_term_recall": 0.9245283018867925,
+          "overall_score": 0.9814459874855721
+        }
+      }
+    },
+    {
+      "model": "gpt-6.2-sol",
+      "status_counts": {
+        "ok": 15,
+        "review": 1,
+        "rejected": 2,
+        "error": 2
+      },
+      "error_ids": {
+        "a_pub_006": "rate_limit",
+        "a_pub_007": "rate_limit"
+      },
+      "rejection": {
+        "hits": 2,
+        "total": 2,
+        "successful_responses": 2
+      },
+      "success_ms": {
+        "n": 18,
+        "mean": 5056.722,
+        "p50": 4986,
+        "p95": 9032
+      },
+      "cost_estimate": {
+        "coverage": 0.9,
+        "known_input_tokens": 12408,
+        "known_output_tokens": 2214,
+        "reference_usd_per_known_image": 0.0013043333
+      },
+      "raw": {
+        "official": {
+          "valid_json_rate": 1.0,
+          "validity_f1": 0.803921568627451,
+          "question_count_acc": 0.9,
+          "stem_similarity": 0.8692443570726409,
+          "key_term_recall": 0.6333333333333333,
+          "overall_score": 0.841299851806685
+        },
+        "ordered_options_matched": 5,
+        "ordered_options_total": 12,
+        "official_common_success": {
+          "valid_json_rate": 1.0,
+          "validity_f1": 1.0,
+          "question_count_acc": 1.0,
+          "stem_similarity": 0.9585628610291922,
+          "key_term_recall": 0.6792452830188679,
+          "overall_score": 0.927561628809612
+        }
+      },
+      "offline_tex": {
+        "official": {
+          "valid_json_rate": 1.0,
+          "validity_f1": 0.803921568627451,
+          "question_count_acc": 0.9,
+          "stem_similarity": 0.8679919108886878,
+          "key_term_recall": 0.75,
+          "overall_score": 0.8643826959032278
+        },
+        "ordered_options_matched": 9,
+        "ordered_options_total": 12,
+        "official_common_success": {
+          "valid_json_rate": 1.0,
+          "validity_f1": 1.0,
+          "question_count_acc": 1.0,
+          "stem_similarity": 0.9571016738145802,
+          "key_term_recall": 0.8113207547169812,
+          "overall_score": 0.9536844857063123
+        }
+      }
+    },
+    {
+      "model": "gpt-6.3-astra",
+      "status_counts": {
+        "ok": 16,
+        "review": 1,
+        "rejected": 1,
+        "error": 2
+      },
+      "error_ids": {
+        "a_pub_014": "rate_limit",
+        "a_pub_015": "rate_limit"
+      },
+      "rejection": {
+        "hits": 1,
+        "total": 2,
+        "successful_responses": 1
+      },
+      "success_ms": {
+        "n": 18,
+        "mean": 6660.0,
+        "p50": 6260,
+        "p95": 10636
+      },
+      "cost_estimate": {
+        "coverage": 0.9,
+        "known_input_tokens": 12351,
+        "known_output_tokens": 2375,
+        "reference_usd_per_known_image": 0.0013458889
+      },
+      "raw": {
+        "official": {
+          "valid_json_rate": 1.0,
+          "validity_f1": 0.8857142857142857,
+          "question_count_acc": 0.95,
+          "stem_similarity": 0.9300455118253504,
+          "key_term_recall": 0.7083333333333334,
+          "overall_score": 0.8948186261745938
+        },
+        "ordered_options_matched": 6,
+        "ordered_options_total": 12,
+        "official_common_success": {
+          "valid_json_rate": 1.0,
+          "validity_f1": 1.0,
+          "question_count_acc": 1.0,
+          "stem_similarity": 0.9742211596644724,
+          "key_term_recall": 0.7075471698113207,
+          "overall_score": 0.9363536658951587
+        }
+      },
+      "offline_tex": {
+        "official": {
+          "valid_json_rate": 1.0,
+          "validity_f1": 0.8857142857142857,
+          "question_count_acc": 0.95,
+          "stem_similarity": 0.9294100102052993,
+          "key_term_recall": 0.825,
+          "overall_score": 0.9180248591839171
+        },
+        "ordered_options_matched": 10,
+        "ordered_options_total": 12,
+        "official_common_success": {
+          "valid_json_rate": 1.0,
+          "validity_f1": 1.0,
+          "question_count_acc": 1.0,
+          "stem_similarity": 0.9734797411077459,
+          "key_term_recall": 0.839622641509434,
+          "overall_score": 0.9626204765234361
+        }
+      }
+    }
+  ],
+  "targeted_judge": {
+    "model": "gpt-6.2-sol",
+    "target": "glm-5.3-flash/offline_tex",
+    "human_review_complete": false,
+    "samples": {
+      "a_pub_004": {
+        "status": "pending",
+        "score": 85
+      },
+      "a_pub_011": {
+        "status": "ok",
+        "score": 100
+      },
+      "a_pub_015": {
+        "status": "ok",
+        "score": 100
+      },
+      "a_pub_016": {
+        "status": "ok",
+        "score": 100
+      },
+      "a_pub_017": {
+        "status": "ok",
+        "score": 100
+      },
+      "a_pub_018": {
+        "status": "ok",
+        "score": 100
+      }
+    }
+  }
+}

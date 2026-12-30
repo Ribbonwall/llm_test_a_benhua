@@ -55,6 +55,7 @@ class AppTests(unittest.TestCase):
         self.addCleanup(server.server_close)
         self.addCleanup(thread.join)
         self.addCleanup(server.shutdown)
+        return server
 
     def request(self, path, body=None, **headers):
         conn = HTTPConnection("127.0.0.1", self.port, timeout=3)
@@ -121,7 +122,7 @@ class AppTests(unittest.TestCase):
     def start_models(self):
         efforts = {"base": ("low",), "glm-5.3-flash": ("low", "medium", "high")}
         with patch.object(app.core, "efforts_for", efforts.__getitem__, create=True):
-            self.start(model=" base ", models=" glm-5.3-flash,base, ,paddle-cpu,glm-5.3-flash")
+            self.start(model=" base ", models=" glm-5.3-flash,base, ,paddle-cpu,paddle-layout,glm-5.3-flash")
 
     def test_methods_and_explicit_parse(self):
         self.start_models()
@@ -158,10 +159,83 @@ class AppTests(unittest.TestCase):
                 self.assertIsNone(app.configured_cpu())
         for model in (cpu_ocr.DET, cpu_ocr.REC):
             (self.root / (model + "_infer")).mkdir()
+        (self.root / "PP-DocLayoutV4_infer").mkdir()
         with patch.object(app, "find_spec", side_effect=lambda name: name == "paddleocr"):
             self.start(paddle=str(self.root))
         self.assertEqual(json.loads(self.request("/api/methods")[1]),
                          {"models": [], "default_model": "", "cpu": False, "efforts": {}})
+        status, body = self.request("/api/parse?profile=full&model=paddle-layout&effort=low", png())
+        self.assertEqual(status, 400)
+        self.assertIn("paddle", json.loads(body)["error"])
+        self.parse.assert_not_called()
+
+    def test_reserved_models_cannot_be_default_vlm(self):
+        self.start(model=" paddle-layout ", models="paddle-cpu")
+        self.assertEqual(json.loads(self.request("/api/methods")[1])["models"], [])
+        for name in ("paddle-layout", "paddle-cpu"):
+            with patch.dict(os.environ, VLM_MODEL=f" {name} "):
+                self.assertEqual(self.request("/api/parse?profile=full", png())[0], 400)
+        self.parse.assert_not_called()
+
+    def test_layout_shares_locked_engine_and_full_image_for_both_profiles(self):
+        for name in (cpu_ocr.DET, cpu_ocr.REC, "PP-DocLayoutV4"):
+            (self.root / f"{name}_infer").mkdir()
+        with patch.object(app, "find_spec", return_value=True):
+            server = self.start(paddle=str(self.root))
+        data = png()
+        paths = []
+        layout = Mock()
+
+        def transcribe(engine, detector, path):
+            self.assertTrue(server.cpu.lock.locked())
+            self.assertIs(engine, load.return_value)
+            self.assertIs(detector, layout.load_layout.return_value)
+            self.assertEqual(path.suffix, ".png")
+            self.assertEqual(path.read_bytes(), data)
+            paths.append(path)
+            return prediction(path.stem, data)
+
+        layout.transcribe.side_effect = transcribe
+        route = "/api/parse?profile={}&model=paddle-layout&effort="
+        with (
+            patch.dict(sys.modules, layout_ocr=layout),
+            patch.object(cpu_ocr, "load_engine") as load,
+            patch.object(cpu_ocr, "transcribe", return_value=prediction("old", data)) as plain,
+        ):
+            self.assertEqual(json.loads(self.request("/api/methods")[1]),
+                             {"models": [], "default_model": "", "cpu": True, "layout": True, "efforts": {}})
+            self.assertEqual(self.request(route.format("full") + "high", data)[0], 400)
+            self.assertEqual(self.request(route.format("small") + "low", b"invalid")[0], 400)
+            load.assert_not_called()
+            self.assertEqual(self.request("/api/parse?profile=full&model=paddle-cpu&effort=low", data)[0], 200)
+            plain.assert_called_once_with(load.return_value, ANY)
+            layout.load_layout.assert_not_called()
+            for profile in ("full", "small"):
+                status, body = self.request(route.format(profile) + "low", data)
+                self.assertEqual(status, 200)
+                row = json.loads(body)
+                self.assertEqual(row["meta"]["model"], "paddle-layout")
+                self.assertEqual(row["id"], paths[-1].stem)
+                self.assertFalse(paths[-1].exists())
+            load.assert_called_once()
+            layout.load_layout.assert_called_once_with(self.root)
+            self.assertEqual(len(set(paths)), 2)
+        self.parse.assert_not_called()
+
+    def test_layout_missing_dependency_is_sanitized(self):
+        for name in (cpu_ocr.DET, cpu_ocr.REC, "PP-DocLayoutV4"):
+            (self.root / f"{name}_infer").mkdir()
+        layout = Mock()
+        layout.load_layout.side_effect = ImportError("private")
+        with (patch.object(app, "find_spec", return_value=True), patch.object(cpu_ocr, "load_engine"),
+              patch.dict(sys.modules, layout_ocr=layout)):
+            self.start(paddle=str(self.root))
+            status, body = self.request("/api/parse?profile=full&model=paddle-layout&effort=low", png())
+            self.assertEqual(status, 503)
+            self.assertIn("paddleocr", json.loads(body)["error"])
+            self.assertNotIn(b"private", body)
+            layout.transcribe.assert_not_called()
+        self.parse.assert_not_called()
 
     def test_cpu_lazy_cached_and_temporary_image(self):
         det, rec = (self.root / (name + "_infer") for name in (cpu_ocr.DET, cpu_ocr.REC))
@@ -177,7 +251,10 @@ class AppTests(unittest.TestCase):
             patch.object(cpu_ocr, "_write_log", return_value=True),
         ):
             self.start(paddle=str(self.root))
-            self.assertTrue(json.loads(self.request("/api/methods")[1])["cpu"])
+            methods = json.loads(self.request("/api/methods")[1])
+            self.assertTrue(methods["cpu"])
+            self.assertNotIn("layout", methods)
+            self.assertEqual(self.request("/api/parse?profile=full&model=paddle-layout&effort=low", data)[0], 400)
             path = "/api/parse?profile=full&model=paddle-cpu&effort="
             self.assertEqual(self.request(path + "medium", data)[0], 400)
             self.assertEqual(self.request(path + "low", b"not an image")[0], 400)
@@ -247,7 +324,8 @@ class AppTests(unittest.TestCase):
                         self.enrich_payload(b"not an image"), dict(payload, image_sha256="0" * 64),
                         dict(payload, image="data:image/png;base64," + payload["image"]),
                         dict(payload, image=payload["image"] + "!"), dict(payload, model="paddle-cpu"),
-                        dict(payload, model="base"), dict(payload, model=[]), dict(payload, model="unknown"),
+                        dict(payload, model="paddle-layout", effort="low"), dict(payload, model="base"),
+                        dict(payload, model=[]), dict(payload, model="unknown"),
                         dict(payload, effort="extra"), dict(payload, question=[]), dict(payload, extra=True)):
                 self.assertEqual(self.post_enrich(bad)[0], 400)
             for changes in ({"order": True}, {"question_id": "abc#2"}, {"stem": " "}, {"options": [1]},

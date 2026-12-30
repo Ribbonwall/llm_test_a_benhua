@@ -31,6 +31,8 @@ ASSETS = {
     "/vendor/katex/katex.min.js": ("vendor/katex/katex.min.js", "text/javascript"),
 }
 CPU_MODEL = "paddle-cpu"
+LAYOUT_MODEL = "paddle-layout"
+CPU_MODELS = (CPU_MODEL, LAYOUT_MODEL)
 MAX_UPLOAD = 10 * 1024 * 1024
 MAX_ENRICH_FIELDS = 1024 * 1024
 MAX_PREDICTIONS = 16 * 1024 * 1024
@@ -98,7 +100,7 @@ def load_replays(directory: str | None) -> dict:
 def configured_models() -> list[str]:
     configured = os.getenv("VLM_MODEL", "") + "," + os.getenv("VLM_MODELS", "")
     names = (name.strip() for name in configured.split(","))
-    return list(dict.fromkeys(name for name in names if name and name != CPU_MODEL))
+    return list(dict.fromkeys(name for name in names if name and name not in CPU_MODELS))
 
 
 def image_suffix(data: bytes) -> str:
@@ -117,8 +119,13 @@ class CPUParser:
         self.det, self.rec = det, rec
         self.lock = threading.Lock()
         self.engine = None
+        self.layout = None
 
-    def parse(self, data: bytes, sample_id: str, suffix: str) -> dict:
+    @property
+    def has_layout(self) -> bool:
+        return (self.det.parent / "PP-DocLayoutV4_infer").is_dir()
+
+    def parse(self, data: bytes, sample_id: str, suffix: str, model: str = CPU_MODEL) -> dict:
         import cpu_ocr
 
         # Paddle predictors are shared; serialize inference as well as initialization.
@@ -129,8 +136,15 @@ class CPUParser:
                 # transcribe derives both the row ID and question IDs from the stem.
                 path = Path(directory) / (sample_id + suffix)
                 path.write_bytes(data)
-                row = cpu_ocr.transcribe(self.engine, path)
-        row["meta"]["model"] = CPU_MODEL
+                if model == LAYOUT_MODEL:
+                    import layout_ocr
+
+                    if self.layout is None:
+                        self.layout = layout_ocr.load_layout(self.det.parent)
+                    row = layout_ocr.transcribe(self.engine, self.layout, path)
+                else:
+                    row = cpu_ocr.transcribe(self.engine, path)
+        row["meta"]["model"] = model
         return row
 
 
@@ -238,6 +252,8 @@ class Handler(BaseHTTPRequestHandler):
             models = list(self.server.efforts)
             methods = dict(models=models, default_model=models[0] if models else "",
                            cpu=self.server.cpu is not None, efforts=self.server.efforts)
+            if self.server.cpu is not None and self.server.cpu.has_layout:
+                methods["layout"] = True
             return self.reply(200, json.dumps(methods).encode())
         rows = self.server.replays
         if self.path == "/api/replays":
@@ -294,11 +310,17 @@ class Handler(BaseHTTPRequestHandler):
         if set(params) == {"profile"}:
             if profile not in PROFILES:
                 return self.reply(404)
+            if os.getenv("VLM_MODEL", "").strip() in CPU_MODELS:
+                return self.reply(400)
         elif set(params) != {"profile", "model", "effort"} or profile not in PROFILES:
             return self.reply(400)
-        elif model == CPU_MODEL:
-            if self.server.cpu is None or effort != "low":
+        elif model in CPU_MODELS:
+            if effort != "low":
                 return self.reply(400)
+            if self.server.cpu is None:
+                return self.reply(400, b'{"error":"CPU OCR requires paddle, paddleocr and local OCR models"}')
+            if model == LAYOUT_MODEL and not self.server.cpu.has_layout:
+                return self.reply(400, b'{"error":"Missing PP-DocLayoutV4_infer in PADDLE_MODELS_DIR"}')
         elif effort not in self.server.efforts.get(model, ()):
             return self.reply(400)
 
@@ -308,12 +330,15 @@ class Handler(BaseHTTPRequestHandler):
         sample_id = uuid.uuid4().hex
         if model is None:
             return parse_image(data, sample_id, profile)
-        if model == CPU_MODEL:
+        if model in CPU_MODELS:
             try:
                 suffix = image_suffix(data)
             except ValueError:
                 return self.reply(400)
-            return self.server.cpu.parse(data, sample_id, suffix)
+            try:
+                return self.server.cpu.parse(data, sample_id, suffix, model)
+            except ImportError:
+                return self.reply(503, b'{"error":"Cannot import CPU OCR dependencies; check paddle and paddleocr"}')
         return parse_image(data, sample_id, profile, model_override=model, effort=effort, with_figures=True)
 
     def do_POST(self):

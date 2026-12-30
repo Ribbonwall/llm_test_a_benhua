@@ -221,8 +221,11 @@ def normalize_tex(text: str, *, enabled: bool = True) -> str:
         )
         if opening == token[0] or adjacent:
             math_text = text[math_start:token.start()]
-            if re.search(r"[\n\r\t]", math_text):
-                raise ValueError  # Possible JSON escape damage; never infer the intended command.
+            # Accept line breaks between standalone display delimiters, not broken JSON escapes.
+            if re.search(r"[\n\r\t]", math_text) and not (
+                opening == "$$" and re.fullmatch(r" *\r?\n(?:[^\r\n\t]*\r?\n)+ *", math_text)
+            ):
+                raise ValueError
             if enabled and opening == "$":
                 pieces.extend((text[start:math_start], _TEX_SCRIPT.sub(brace, math_text)))
                 start = token.start()

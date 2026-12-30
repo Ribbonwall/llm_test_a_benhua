@@ -152,9 +152,19 @@ class ParserTests(unittest.TestCase):
         self.assertEqual([row["meta"]["normalize_tex"] for row in (normal, raw)], [True, False])
         self.assertEqual([log["normalize_tex"] for log in self.logs()], [True, False])
 
+    def test_multiline_display_tex_is_preserved(self):
+        block = "$$\na_1\n- b_2\n$$"
+        for raw in (False, True):
+            with self.subTest(raw=raw):
+                self.send.return_value = response([{"stem": block, "options": [block.replace("\n", "\r\n")]}])
+                row = core.parse_image(self.image, "a", raw_tex=raw)
+                self.assertEqual(row["status"], "ok")
+                self.assertEqual(row["questions"][0]["stem"], block)
+                self.assertEqual(row["questions"][0]["options"], [block.replace("\n", "\r\n")])
+
     def test_control_characters_are_not_silently_repaired(self):
         for bad in ("\b甲", "甲\x1f", "\x7f乙", "\x85甲", "$\frac12$", "$\theta$", "$\rho$", "$\nu$",
-                    "求$x$$\theta$的值", "求$x$$\nu$的值"):
+                    "求$x$$\theta$的值", "求$x$$\nu$的值", "$a\n- b$", "$$\nu$$", "$$\n\theta\n$$"):
             for raw in (False, True):
                 with self.subTest(bad=bad, raw=raw):
                     self.send.return_value = response([{"stem": "题", "options": [bad]}])

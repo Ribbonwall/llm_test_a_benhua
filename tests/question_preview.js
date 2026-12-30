@@ -50,7 +50,7 @@ function preview(text, failed = false) {
 
 const row = {status: 'ok', questions: [{
   stem: '# 标题\n**看** *这里*\n`$code$`\n\n> - $\\sqrt{2}$\n\n3. 继续',
-  options: ['**一** $a_1$$b_2$', '*二* $$\\frac{1}{2}$$'],
+  options: ['**一** $a_1$$b_2$', '*二* $$\\frac{1}{2}$$', '- 3', '+ 3'],
 }]};
 const json = JSON.stringify(row, null, 2);
 context.render(row, true);
@@ -66,9 +66,15 @@ assert.equal(options.children[0].all('msub').length, 2);
 assert.equal(options.children[1].all('em')[0].textContent, '二');
 assert.equal(options.children[1].all('mfrac').length, 1);
 assert.equal(options.children[1].all('math')[0].display, 'block');
+assert.deepEqual(options.children.slice(2).map(n => n.textContent), ['- 3', '+ 3']);
+assert.equal(options.all('ul').length, 0);
 assert.equal(select('dialog code').textContent, json);
 assert.equal(card.all('code')[0].textContent, '$code$');
 
+assert.equal(preview('计算：\n- 3 + 2\n+ x_1').textContent, '计算：- 3 + 2+ x_1');
+assert.equal(preview('- 甲\n- 乙').all('li').length, 2);
+assert.equal(preview('- 1\n- 2').all('li').length, 2);
+assert.equal(preview('```\n- 3\n```').all('code')[0].textContent, '- 3\n');
 const table = preview('| A | B |\n|---|---|\n| **甲** | $x$ |');
 assert.equal(table.all('td').length, 2);
 assert.equal(table.all('table')[0].all('math').length, 1);

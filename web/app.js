@@ -126,10 +126,28 @@ function questionMathBlock(state, start, end, silent) {
   return false;
 }
 
+// A lone signed expression is arithmetic, not a one-item Markdown list.
+function questionArithmetic(state, start, end, silent) {
+  const line = i => state.src.slice(state.bMarks[i] + state.tShift[i], state.eMarks[i]).trimEnd();
+  const text = line(start);
+  if (!/^[-+*]\s[\dA-Za-zπ√()（）.\s+−×÷*/=^_%-]+$/.test(text) || /[a-z]{2}/i.test(text)) return false;
+  const next = start + 1 < end ? line(start + 1) : '';
+  if (next[0] === text[0] && /\s/.test(next[1])) return false;
+  if (silent) return true;
+  state.push('paragraph_open', 'p', 1);
+  const token = state.push('inline', '', 0);
+  token.content = text;
+  token.children = [];
+  state.push('paragraph_close', 'p', -1);
+  state.line = start + 1;
+  return true;
+}
+
 const markdown = window.markdownit?.({html: false, linkify: false});
 if (markdown) {
   // Underscore-only lines are answer blanks, not horizontal rules.
   markdown.disable(['hr', 'reference', 'link', 'image', 'autolink']);
+  markdown.block.ruler.before('list', 'arithmetic', questionArithmetic);
   markdown.block.ruler.before('paragraph', 'math', questionMathBlock, {alt: ['paragraph']});
   markdown.inline.ruler.before('escape', 'question', questionInline);
 }

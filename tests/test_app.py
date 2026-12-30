@@ -1,3 +1,5 @@
+import hashlib
+import io
 import json
 import os
 import tempfile
@@ -7,7 +9,20 @@ from http.client import HTTPConnection
 from pathlib import Path
 from unittest.mock import patch
 
+from PIL import Image
+
 import app
+
+
+def png(color="white"):
+    buffer = io.BytesIO()
+    Image.new("RGB", (1, 1), color).save(buffer, format="PNG")
+    return buffer.getvalue()
+
+
+def prediction(key, data):
+    return {"id": key, "status": "ok", "questions": [],
+            "meta": {"image_sha256": hashlib.sha256(data).hexdigest()}}
 
 
 class AppTests(unittest.TestCase):
@@ -17,6 +32,7 @@ class AppTests(unittest.TestCase):
         self.root = Path(directory.name)
         self.images = self.root / "images"
         self.images.mkdir()
+        self.predictions = self.root / "predictions.jsonl"
         parser = patch.object(app, "parse_image")
         self.parse = parser.start()
         self.addCleanup(parser.stop)
@@ -83,24 +99,81 @@ class AppTests(unittest.TestCase):
         self.parse.side_effect = RuntimeError("private error")
         self.assertEqual(self.request(path, app.PNG), (500, b""))
 
+    def assert_unavailable(self, *keys):
+        for key in keys:
+            for suffix in ("", ".png"):
+                with self.subTest(key=key, suffix=suffix):
+                    self.assertEqual(self.request("/api/replays/" + key + suffix), (404, b""))
+        self.parse.assert_not_called()
+
     def test_only_matching_safe_replays_and_no_inference(self):
-        row = {"id": "q_1-a", "status": "ok", "questions": [{"stem": r"$\sqrt{2}$", "options": []}]}
-        keys = [row["id"], "../outside", "absent", "link", "bad"]
-        lines = [json.dumps({**row, "id": key}) for key in keys]
-        (self.root / "predictions.jsonl").write_text("bad json\n" + "\n".join(lines))
+        data = png()
+        row = prediction("q_1-a", data)
+        row["questions"] = [{"stem": r"$\sqrt{2}$", "options": []}]
+        lines = [row, prediction("../outside", data), prediction("absent", data),
+                 prediction("link", data), prediction("bad", b"not a PNG")]
+        self.predictions.write_text("bad json\n" + "\n".join(map(json.dumps, lines)))
         outside = self.root / "outside.png"
-        outside.write_bytes(app.PNG + b"outside")
+        outside.write_bytes(data)
         (self.images / "link.png").symlink_to(outside)
-        (self.images / "unlisted.png").write_bytes(app.PNG)
-        (self.images / "bad.png").write_text("not a PNG")
+        (self.images / "unlisted.png").write_bytes(data)
+        (self.images / "bad.png").write_bytes(b"not a PNG")
         image = self.images / "q_1-a.png"
-        image.write_bytes(app.PNG + b"inside")
+        image.write_bytes(data)
         self.start(replay=True)
         self.assertEqual(json.loads(self.request("/api/replays")[1]), [row["id"]])
         self.assertEqual(json.loads(self.request("/api/replays/q_1-a")[1]), row)
-        self.assertEqual(self.request("/api/replays/q_1-a.png"), (200, image.read_bytes()))
+        self.assertEqual(self.request("/api/replays/q_1-a.png"), (200, data))
+        image.write_bytes(png("black"))
+        self.assert_unavailable("q_1-a")
         image.unlink()
+        self.assert_unavailable("q_1-a")
         image.symlink_to(outside)
-        for name in ("q_1-a.png", "link.png", "../outside.png", "unlisted.png", "%2e%2e%2foutside.png"):
-            self.assertEqual(self.request("/api/replays/" + name)[0], 404)
-        self.parse.assert_not_called()
+        self.assert_unavailable("q_1-a", "link", "../outside", "unlisted", "%2e%2e%2foutside", "bad")
+
+    def test_replays_require_matching_image_sha256(self):
+        data = png()
+        row = {"status": "ok", "questions": []}
+        rows = [{**row, "id": "missing"}, {**row, "id": "empty", "meta": {}},
+                {**row, "id": "invalid", "meta": {"image_sha256": 123}},
+                prediction("mismatch", png("black"))]
+        for item in rows:
+            (self.images / (item["id"] + ".png")).write_bytes(data)
+        self.predictions.write_text("\n".join(map(json.dumps, rows)))
+        self.start(replay=True)
+        self.assertEqual(self.request("/api/replays"), (200, b"[]"))
+        self.assert_unavailable(*(item["id"] for item in rows))
+
+    def test_duplicate_ids_reject_entire_group_even_with_invalid_rows(self):
+        data = png()
+        rows = [prediction("same", data)] * 3 + [
+            {"id": "first"}, prediction("first", data), prediction("unique", data),
+            prediction("last", data), prediction("last", png("black"))]
+        for key in ("same", "first", "last", "unique"):
+            (self.images / f"{key}.png").write_bytes(data)
+        self.predictions.write_text("\n".join(map(json.dumps, rows)))
+        self.start(replay=True)
+        self.assertEqual(json.loads(self.request("/api/replays")[1]), ["unique"])
+        self.assert_unavailable("same", "first", "last")
+
+    def test_replay_file_and_response_limits(self):
+        data = png()
+        (self.images / "valid.png").write_bytes(data)
+        (self.images / "large.png").write_bytes(data + b"x")
+        (self.images / "escaped.png").write_bytes(data)
+        (self.images / "padded.png").write_bytes(data)
+        escaped = {**prediction("escaped", data), "note": "题" * 100}
+        rows = [prediction("valid", data), prediction("large", data + b"x"), escaped]
+        lines = [json.dumps(row, ensure_ascii=False) for row in rows]
+        lines.append(json.dumps(prediction("padded", data)).ljust(513))
+        raw = "\n".join(lines).encode()
+        self.predictions.write_bytes(raw)
+        with patch.object(app, "MAX_PREDICTIONS", len(raw) - 1):
+            self.assertEqual(app.load_replays(str(self.root)), {})
+        with patch.object(app, "MAX_UPLOAD", len(data)), patch.object(app, "MAX_REPLAY_ROW", 512):
+            self.start(replay=True)
+            self.assertEqual(json.loads(self.request("/api/replays")[1]), ["valid"])
+            self.assert_unavailable("large", "escaped", "padded")
+            self.assertEqual(self.request("/api/replays/valid.png"), (200, data))
+            with patch.object(app, "MAX_UPLOAD", len(data) - 1):
+                self.assert_unavailable("valid")

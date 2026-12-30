@@ -1,6 +1,8 @@
 """题页 · local question review desk."""
 
 import argparse
+import hashlib
+import io
 import json
 import os
 import re
@@ -18,21 +20,29 @@ ASSETS = {
     "/app.js": ("app.js", "text/javascript"),
 }
 MAX_UPLOAD = 10 * 1024 * 1024
+MAX_PREDICTIONS = 16 * 1024 * 1024
+MAX_REPLAY_ROW = 1024 * 1024
 SAFE_ID = re.compile(r"[A-Za-z0-9_-]{1,128}")
 PNG = b"\x89PNG\r\n\x1a\n"
 
 
-def regular(path: Path) -> bool:
-    info = path.lstat()
-    return stat.S_ISREG(info.st_mode) and info.st_nlink == 1
-
-
-def replay_png(path: Path, *, header_only=False) -> bytes:
-    if path.parent.is_symlink() or not regular(path):
+def read_replay_file(path: Path, limit: int) -> bytes:
+    try:
+        info = path.lstat()
+        if (path.parent.is_symlink() or not stat.S_ISREG(info.st_mode)
+                or info.st_nlink != 1 or info.st_size > limit):
+            return b""
+        with path.open("rb") as source:
+            data = source.read(limit + 1)
+        return data if len(data) <= limit else b""
+    except OSError:
         return b""
-    with path.open("rb") as image:
-        if image.read(len(PNG)) == PNG:
-            return PNG if header_only else PNG + image.read()
+
+
+def replay_png(path: Path, digest: str) -> bytes:
+    data = read_replay_file(path, MAX_UPLOAD)
+    if data.startswith(PNG) and hashlib.sha256(data).hexdigest() == digest:
+        return data
     return b""
 
 
@@ -40,29 +50,35 @@ def load_replays(directory: str | None) -> dict:
     if not directory:
         return {}
     root = Path(directory)
-    source = root / "predictions.jsonl"
+    source = read_replay_file(root / "predictions.jsonl", MAX_PREDICTIONS)
     rows = {}
-    try:
-        if not regular(source):
-            return {}
-        with source.open("rb") as predictions:
-            for line in predictions:
-                try:
-                    row = json.loads(line)
-                    if not isinstance(row, dict) or not isinstance(row.get("id"), str):
-                        continue
-                    key = row["id"]
-                    if not SAFE_ID.fullmatch(key) or row.get("status") not in ("ok", "review", "rejected", "error"):
-                        continue
-                    if not isinstance(row.get("questions"), list):
-                        continue
-                    image = root / "images" / f"{key}.png"
-                    if replay_png(image, header_only=True):
-                        rows[key] = (json.dumps(row, allow_nan=False).encode(), image)
-                except (OSError, ValueError, RecursionError):
-                    continue
-    except OSError:
-        return {}
+    seen = set()
+    for line in io.BytesIO(source):
+        try:
+            row = json.loads(line)
+            if not isinstance(row, dict) or not isinstance(row.get("id"), str):
+                continue
+            key = row["id"]
+            if not SAFE_ID.fullmatch(key):
+                continue
+            # Even an invalid prediction makes another row with this ID ambiguous.
+            if key in seen:
+                rows.pop(key, None)
+                continue
+            seen.add(key)
+            if len(line) > MAX_REPLAY_ROW or row.get("status") not in ("ok", "review", "rejected", "error"):
+                continue
+            if not isinstance(row.get("questions"), list) or not isinstance(row.get("meta"), dict):
+                continue
+            digest = row["meta"].get("image_sha256")
+            if not isinstance(digest, str) or not re.fullmatch(r"[0-9a-f]{64}", digest):
+                continue
+            body = json.dumps(row, allow_nan=False).encode()
+            image = root / "images" / f"{key}.png"
+            if len(body) <= MAX_REPLAY_ROW and replay_png(image, digest):
+                rows[key] = (body, image, digest)
+        except (ValueError, RecursionError):
+            continue
     return rows
 
 
@@ -100,15 +116,14 @@ class Handler(BaseHTTPRequestHandler):
             return self.reply(200, json.dumps(list(rows)).encode())
         if self.path.startswith("/api/replays/"):
             key = self.path.removeprefix("/api/replays/")
-            if key in rows:
-                return self.reply(200, rows[key][0])
-            if key.endswith(".png") and key[:-4] in rows:
-                try:
-                    image = replay_png(rows[key[:-4]][1])
-                except OSError:
-                    image = None
+            replay = rows.get(key.removesuffix(".png"))
+            if replay:
+                body, path, digest = replay
+                image = replay_png(path, digest)
                 if image:
-                    return self.reply(200, image, "image/png")
+                    if key.endswith(".png"):
+                        return self.reply(200, image, "image/png")
+                    return self.reply(200, body)
         self.reply(404)
 
     def do_POST(self):

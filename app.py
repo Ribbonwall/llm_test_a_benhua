@@ -18,6 +18,7 @@ ASSETS = {
     "/": ("index.html", "text/html"),
     "/app.css": ("app.css", "text/css"),
     "/app.js": ("app.js", "text/javascript"),
+    "/vendor/markdown-it/markdown-it.umd.min.js": ("vendor/markdown-it/markdown-it.umd.min.js", "text/javascript"),
     "/vendor/katex/katex.min.js": ("vendor/katex/katex.min.js", "text/javascript"),
 }
 MAX_UPLOAD = 10 * 1024 * 1024

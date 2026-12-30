@@ -1,7 +1,7 @@
 const $ = selector => document.querySelector(selector);
 const form = $('#parse'), file = $('#file'), submit = $('#submit');
 const photo = $('#photo'), viewport = $('#viewport'), cards = $('#cards');
-const dialog = $('dialog'), statusLine = $('#status');
+const dialog = $('dialog'), jsonCode = $('dialog code'), statusLine = $('#status');
 let upload = null, busy = false, zoom = 1;
 
 function fit(scale) {
@@ -44,18 +44,18 @@ function reset(title, help) {
   $('#blank').hidden = false;
   $('#title').textContent = title;
   $('#help').textContent = help;
-  $('code').textContent = '';
+  jsonCode.textContent = '';
   for (const field of document.querySelectorAll('dd')) field.textContent = '—';
   note('');
 }
 
-function formulaPreview(tex) {
+function formulaPreview(tex, displayMode) {
   if (!window.katex || !window.MathMLElement) return null;
   const span = document.createElement('span');
-  span.className = 'formula';
+  span.className = displayMode ? 'formula display' : 'formula';
   try {
     katex.render(tex, span, {
-      output: 'mathml', trust: false, throwOnError: true, maxSize: 10, maxExpand: 200,
+      output: 'mathml', displayMode, trust: false, throwOnError: true, maxSize: 10, maxExpand: 200,
       errorColor: '#cc0000',
     });
   } catch {
@@ -67,33 +67,113 @@ function formulaPreview(tex) {
   return span;
 }
 
-function renderQuestionText(target, text) {
-  let start = -1, cursor = 0, failed = false;
-  // Consume escaped characters together. Never pair across a newline or a run of dollars.
-  for (const match of text.matchAll(/\\[^\r\n]|\$+|[\r\n]/g)) {
-    if (match[0].startsWith('\\')) continue;
-    if (match[0] !== '$') {
-      start = -1;
-      continue;
-    }
-    if (start < 0) {
-      start = match.index;
-      continue;
-    }
-    const tex = text.slice(start + 1, match.index);
-    if (tex.trim()) {
-      const formula = formulaPreview(tex);
-      if (formula) {
-        target.append(text.slice(cursor, start), formula);
-        cursor = match.index + 1;
-      } else {
-        failed = true;
-      }
-    }
-    start = -1;
+// Read TeX before Markdown can consume its escapes or emphasis markers.
+function questionInline(state, silent) {
+  const {src, pos, posMax} = state;
+  if (src.startsWith('____', pos)) {
+    let end = pos + 4;
+    while (src[end] === '_') end++;
+    if (!silent) state.pending += src.slice(pos, end);
+    state.pos = end;
+    return true;
   }
-  target.append(text.slice(cursor));
-  return failed;
+  if (src[pos] !== '$') return false;
+  const marker = src[pos + 1] === '$' ? '$$' : '$';
+  const start = pos + marker.length;
+  for (let end = start; end < posMax; end++) {
+    if (src[end] === '`' || (marker === '$' && src[end] === '\n')) break;
+    if (src[end] === '\\' && src[end + 1] !== '\n') {
+      end++;
+      continue;
+    }
+    if (!src.startsWith(marker, end)) continue;
+    const content = src.slice(start, end);
+    if (!content.trim()) break;
+    if (!silent) {
+      const token = state.push('math', '', 0);
+      token.markup = marker;
+      token.content = content;
+    }
+    state.pos = end + marker.length;
+    return true;
+  }
+  // Keep an unmatched $$ together rather than retrying its second dollar as inline math.
+  if (!silent) state.pending += marker;
+  state.pos = start;
+  return true;
+}
+
+// Protect multiline display math from block rules such as lists ("- x").
+function questionMathBlock(state, start, end, silent) {
+  const line = i => state.src.slice(state.bMarks[i] + state.tShift[i], state.eMarks[i]).trimEnd();
+  const first = line(start);
+  if (!first.startsWith('$$') || first.includes('$$', 2)) return false;
+  for (let i = start + 1; i < end; i++) {
+    const body = line(i);
+    if (body.startsWith('```') || body.startsWith('~~~')) return false;
+    const close = body.indexOf('$$');
+    if (close < 0) continue;
+    if (close !== body.length - 2) return false;
+    const content = state.getLines(start, i + 1, state.blkIndent, false).trim().slice(2, -2);
+    if (!content.trim()) return false;
+    if (silent) return true;
+    const token = state.push('math', '', 0);
+    token.markup = '$$';
+    token.content = content;
+    state.line = i + 1;
+    return true;
+  }
+  return false;
+}
+
+const markdown = window.markdownit?.({html: false, linkify: false});
+if (markdown) {
+  // Underscore-only lines are answer blanks, not horizontal rules.
+  markdown.disable(['hr', 'reference', 'link', 'image', 'autolink']);
+  markdown.block.ruler.before('paragraph', 'math', questionMathBlock, {alt: ['paragraph']});
+  markdown.inline.ruler.before('escape', 'question', questionInline);
+}
+
+const markdownTags = new Set(['p', 'strong', 'em', 's', 'blockquote', 'ul', 'ol', 'li',
+  'table', 'thead', 'tbody', 'tr', 'th', 'td', 'h1', 'h2', 'h3', 'h4', 'h5', 'h6']);
+
+function renderQuestionText(target, text) {
+  let parent = target, failed = false;
+  try {
+    const tokens = markdown.parse(text, {});
+    for (const token of tokens.flatMap(t => t.type === 'inline' ? t.children : t)) {
+      if (token.hidden) continue;
+      const {type, tag, content, markup} = token;
+      if (type === 'text') parent.append(content);
+      else if (type === 'softbreak' || type === 'hardbreak') parent.append(document.createElement('br'));
+      else if (type === 'math') {
+        const formula = formulaPreview(content, markup === '$$');
+        if (!formula) failed = true;
+        parent.append(formula || markup + content + markup);
+      } else if (type === 'code_inline' || type === 'code_block' || type === 'fence') {
+        const code = document.createElement('code');
+        code.textContent = content;
+        if (type === 'code_inline') parent.append(code);
+        else {
+          const pre = document.createElement('pre');
+          pre.append(code);
+          parent.append(pre);
+        }
+      } else if (token.nesting === -1) parent = parent.parentNode;
+      else if (token.nesting === 1 && markdownTags.has(tag)) {
+        // Nest Markdown headings under the card's h3. Never copy arbitrary attributes.
+        const name = type === 'heading_open' ? `h${Math.min(6, Number(tag[1]) + 3)}` : tag;
+        const element = document.createElement(name);
+        if (tag === 'ol') element.start = Number(token.attrGet('start') ?? 1);
+        parent.append(element);
+        parent = element;
+      } else throw new Error('Unsupported Markdown token');
+    }
+    return failed;
+  } catch {
+    target.textContent = text;
+    return true;
+  }
 }
 
 function render(row, replay) {
@@ -101,20 +181,20 @@ function render(row, replay) {
   const labels = {ok: '识别完成', review: '需要复核', rejected: '已拒识', error: '识别异常'};
   const source = replay ? '离线回放' : '实时识别';
   const profile = {full: '完整', small: '精简'}[meta.profile];
-  let formulaFailed = false;
+  let previewFailed = false;
   for (const [i, question] of questions.entries()) {
     const card = document.createElement('article');
     const heading = document.createElement('h3');
     heading.textContent = `第 ${i + 1} 题`;
-    const stem = document.createElement('p');
-    if (renderQuestionText(stem, question.stem)) formulaFailed = true;
+    const stem = document.createElement('div');
+    if (renderQuestionText(stem, question.stem)) previewFailed = true;
     card.append(heading, stem);
     if (question.options.length) {
       const options = document.createElement('ol');
       options.type = 'A';
       for (const option of question.options) {
         const li = document.createElement('li');
-        if (renderQuestionText(li, option)) formulaFailed = true;
+        if (renderQuestionText(li, option)) previewFailed = true;
         options.append(li);
       }
       card.append(options);
@@ -129,13 +209,13 @@ function render(row, replay) {
     status === 'rejected' || meta.error_type === 'invalid_image' ? '请更换题图后再试。' : '保留了原图，可点击「重试识别」。';
   $('#action').textContent = !replay && status === 'error' ? '重试识别' : replay ? '开始识别' : '重新识别';
   const message = status === 'ok' ? `共 ${questions.length} 题` : row.notice;
-  const warning = formulaFailed ? '部分公式无法预览，已显示原文。' : '';
+  const warning = previewFailed ? '部分内容无法预览，已显示原文。' : '';
   note([source, profile, labels[status], message, warning].filter(Boolean).join(' · '), status);
   if (meta.elapsed_ms != null) $('#elapsed').textContent = `${(meta.elapsed_ms / 1000).toFixed(2)} s`;
   if (meta.cost_usd != null) $('#cost').textContent = `$${meta.cost_usd.toLocaleString('en-US', {maximumSignificantDigits: 5})}`;
   $('#tokens').textContent = `${meta.input_tokens ?? '—'} / ${meta.output_tokens ?? '—'}`;
   $('#trace').textContent = meta.trace_id ?? '—';
-  $('code').textContent = JSON.stringify(row, null, 2);
+  jsonCode.textContent = JSON.stringify(row, null, 2);
   $('#json').disabled = false;
 }
 
@@ -227,10 +307,10 @@ $('#json').onclick = () => {
 };
 $('#copy').onclick = async () => {
   try {
-    await navigator.clipboard.writeText($('code').textContent);
+    await navigator.clipboard.writeText(jsonCode.textContent);
     $('#copied').textContent = 'JSON 已复制';
   } catch {
-    window.getSelection().selectAllChildren($('code'));
+    window.getSelection().selectAllChildren(jsonCode);
     $('#copied').textContent = '已选中 JSON，请手动复制。';
   }
 };

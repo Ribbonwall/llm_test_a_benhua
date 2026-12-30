@@ -75,14 +75,26 @@ article h3 { font-size: .88rem; color: var(--teal); margin-bottom: 8px; }
 article:has(.formula[tabindex]) h3::after {
   content: '长公式可左右滑动'; margin-left: 12px; font-weight: normal; color: var(--muted);
 }
-article p, li { white-space: pre-wrap; overflow-wrap: anywhere; line-height: 1.85; }
-article p { font-size: 1.1rem; }
+article > div, article > ol > li { white-space: pre-wrap; overflow-wrap: anywhere; line-height: 1.85; }
+article > div { font-size: 1.1rem; }
+article :is(h4, h5, h6, blockquote, ul, ol, table) { margin: 0; }
+article h4 { font-size: 1.2em; }
+article h5 { font-size: 1.1em; }
+article h6 { font-size: 1em; }
+article :is(p, h4, h5, h6, blockquote, ul, ol, table, pre) + * { margin-top: .5em; }
+article blockquote { padding-left: .8em; border-left: 3px solid var(--line); }
+article :is(ul, ol) { padding-left: 1.55rem; }
+article table { border-collapse: collapse; max-width: 100%; }
+article :is(th, td) { padding: .2em .55em; border: 1px solid var(--line); }
+article code { background: #f8faf7; }
+article pre { padding: .7em; }
 .formula {
   display: inline-block; vertical-align: middle; max-width: 100%; overflow-x: auto;
   white-space: nowrap; line-height: normal; padding: .4em .1em; margin-block: -.15em; font-size: 1.15em;
 }
+.formula.display { display: block; margin-block: .3em; }
 .formula math { font-family: 'STIX Two Math', 'Cambria Math', 'Noto Sans Math', math; math-style: normal; }
-ol { border-top: 1px solid var(--line); padding: 12px 0 0 1.55rem; margin: 14px 0 0; }
+article > ol { border-top: 1px solid var(--line); padding: 12px 0 0 1.55rem; margin: 14px 0 0; }
 li { padding-left: 6px; }
 li + li { margin-top: 6px; }
 li::marker { color: var(--teal); font-weight: bold; }

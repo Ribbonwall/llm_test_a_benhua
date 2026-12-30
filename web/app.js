@@ -130,7 +130,7 @@ function questionMathBlock(state, start, end, silent) {
 function questionArithmetic(state, start, end, silent) {
   const line = i => state.src.slice(state.bMarks[i] + state.tShift[i], state.eMarks[i]).trimEnd();
   const text = line(start);
-  if (!/^[-+*]\s[\dA-Za-zπ√()（）.\s+−×÷*/=^_%-]+$/.test(text) || /[a-z]{2}/i.test(text)) return false;
+  if (!/^[-+]\s+\S/.test(text)) return false;
   const next = start + 1 < end ? line(start + 1) : '';
   if (next[0] === text[0] && /\s/.test(next[1])) return false;
   if (silent) return true;

@@ -1,0 +1,60 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "题页统一输出协议 v1",
+  "type": "object",
+  "required": ["schema_version", "id", "is_valid_question", "question_count", "questions", "status", "notice", "meta"],
+  "properties": {
+    "schema_version": {"const": "1.0"},
+    "id": {"$ref": "#/$defs/text"},
+    "is_valid_question": {"type": "boolean"},
+    "question_count": {"type": "integer", "minimum": 0},
+    "questions": {"type": "array", "items": {"$ref": "#/$defs/question"}},
+    "status": {"enum": ["ok", "review", "rejected", "error"]},
+    "notice": {"$ref": "#/$defs/text"},
+    "meta": {
+      "type": "object",
+      "required": ["trace_id", "image_sha256", "model", "profile", "elapsed_ms", "cost_usd", "error_type"],
+      "properties": {
+        "trace_id": {"$ref": "#/$defs/text"},
+        "image_sha256": {"type": "string", "pattern": "^[0-9a-f]{64}$", "maxLength": 64},
+        "model": {"anyOf": [{"$ref": "#/$defs/text"}, {"const": ""}]},
+        "profile": {"$ref": "#/$defs/text"},
+        "elapsed_ms": {"type": "integer", "minimum": 0},
+        "cost_usd": {"type": ["number", "null"], "minimum": 0},
+        "error_type": {"type": ["string", "null"]}
+      }
+    }
+  },
+  "allOf": [
+    {
+      "if": {"properties": {"status": {"enum": ["ok", "review"]}}},
+      "then": {"properties": {
+        "is_valid_question": {"const": true}, "question_count": {"minimum": 1}, "questions": {"minItems": 1}
+      }},
+      "else": {"properties": {
+        "is_valid_question": {"const": false}, "question_count": {"const": 0}, "questions": {"maxItems": 0}
+      }}
+    },
+    {
+      "if": {"properties": {"status": {"const": "error"}}},
+      "then": {"properties": {"meta": {"properties": {"error_type": {"$ref": "#/$defs/text"}}}}},
+      "else": {"properties": {"meta": {"properties": {
+        "model": {"$ref": "#/$defs/text"}, "error_type": {"type": "null"}
+      }}}}
+    }
+  ],
+  "$defs": {
+    "text": {"type": "string", "pattern": "\\S"},
+    "question": {
+      "type": "object",
+      "required": ["question_id", "order", "stem", "options", "option_labels"],
+      "properties": {
+        "question_id": {"type": "string", "pattern": "#[1-9][0-9]*$"},
+        "order": {"type": "integer", "minimum": 1},
+        "stem": {"$ref": "#/$defs/text"},
+        "options": {"type": "array", "items": {"$ref": "#/$defs/text"}},
+        "option_labels": {"type": "array", "items": {"type": "string", "pattern": "^[A-Z]+$"}}
+      }
+    }
+  }
+}

@@ -19,6 +19,8 @@ from urllib.request import HTTPRedirectHandler, Request, build_opener
 
 from PIL import Image, ImageOps
 
+from result_contract import build_result
+
 PROFILES = {"full": 2048, "small": 768}
 REQUEST_BUDGET_SECONDS = 90
 MAX_RETRY_AFTER = 30
@@ -355,7 +357,4 @@ def parse_image(data: bytes, sample_id: str, profile: str = "full", *, raw_tex: 
         notice = NOTICES["configuration"]
     else:
         notice = NOTICES.get(error, NOTICES[status])
-    return {
-        "id": sample_id, "is_valid_question": bool(questions), "question_count": len(questions),
-        "questions": questions, "status": status, "notice": notice, "meta": meta,
-    }
+    return build_result(sample_id=sample_id, status=status, notice=notice, questions=questions, meta=meta)

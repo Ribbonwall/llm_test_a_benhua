@@ -95,7 +95,11 @@ class ParserTests(unittest.TestCase):
         self.assertEqual(row["status"], "review")
         self.assertTrue(row["is_valid_question"])
         self.assertEqual(row["question_count"], 2)
-        self.assertEqual(row["questions"][0], {"stem": "原文 $\\frac{1}{2}$", "options": ["甲", "乙"]})
+        self.assertEqual(row["schema_version"], "1.0")
+        self.assertEqual(row["questions"][0], {
+            "stem": "原文 $\\frac{1}{2}$", "options": ["甲", "乙"],
+            "question_id": "private-id#1", "order": 1, "option_labels": ["A", "B"],
+        })
         meta = row["meta"]
         self.assertEqual((meta["input_tokens"], meta["output_tokens"]), (100, 30))
         self.assertAlmostEqual(meta["cost_usd"], 0.00035)
@@ -133,8 +137,11 @@ class ParserTests(unittest.TestCase):
         self.send.side_effect = [response(questions), response(questions)]
         normal = core.parse_image(self.image, "a")
         raw = core.parse_image(self.image, "b", raw_tex=True)
-        self.assertEqual(normal["questions"], [{"stem": "题\n$x^{2}$", "options": ["$O_{a}$"]}])
-        self.assertEqual(raw["questions"], questions)
+        derived = {"order": 1, "option_labels": ["A"]}
+        self.assertEqual(normal["questions"], [{
+            **derived, "question_id": "a#1", "stem": "题\n$x^{2}$", "options": ["$O_{a}$"],
+        }])
+        self.assertEqual(raw["questions"], [{**derived, "question_id": "b#1", **questions[0]}])
         self.assertEqual(*[call.args[0].data for call in self.send.call_args_list])
         self.assertEqual([row["meta"]["normalize_tex"] for row in (normal, raw)], [True, False])
         self.assertEqual([log["normalize_tex"] for log in self.logs()], [True, False])
@@ -231,6 +238,10 @@ class ParserTests(unittest.TestCase):
             row = core.parse_image(data, "a")
             self.assertEqual(row["meta"]["error_type"], reason)
             self.assertEqual(row["meta"]["attempts"], 0)
+        del self.env["VLM_MODEL"]
+        row = core.parse_image(self.image, "a")
+        self.assertEqual(row["status"], "error")
+        self.assertEqual(row["meta"]["model"], "")
         with self.assertRaises(ValueError):
             core.parse_image(self.image, "a", "unknown")
         self.send.assert_called_once()

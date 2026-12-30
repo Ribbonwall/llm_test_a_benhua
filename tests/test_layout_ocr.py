@@ -25,6 +25,49 @@ def layout(*regions):
 
 
 class LayoutRulesTests(unittest.TestCase):
+    def test_figure_padding_preserves_minimum_column_gutter(self):
+        words = page(("1. 求面积？", 50, 50, 460, 90), ("2. 求周长？", 540, 50, 950, 90))
+        boxes = layout(("image", 50, 130, 480, 500), ("image", 520, 130, 950, 500))
+        left, right = layout_ocr.questions(words, boxes, 1000, 1000)
+        self.assertEqual([left["stem"], right["stem"]], words["rec_texts"])
+        self.assertEqual(left["figures"], [{"bbox": [42, 122, 488, 508], "caption": "配图"}])
+        self.assertEqual(right["figures"], [{"bbox": [512, 122, 958, 508], "caption": "配图"}])
+        self.assertLess(left["bbox"][2], right["bbox"][0])
+
+    def test_unnumbered_question_after_complete_options_owns_its_figure(self):
+        words = page(("下列哪项正确？", 50, 50, 470, 90), ("A. 甲", 50, 120, 200, 160),
+                     ("B. 乙", 50, 180, 200, 220), ("根据下图计算面积是多少？", 50, 500, 800, 540))
+        figure = ("image", 100, 600, 700, 860)
+        for boxes in (layout(figure), layout(("text", 40, 40, 480, 230), ("text", 40, 490, 810, 550), figure)):
+            first, second = layout_ocr.questions(words, boxes, 1000, 1000)
+            self.assertEqual((first["stem"], first["options"], first["figures"]), ("下列哪项正确？", ["甲", "乙"], []))
+            self.assertEqual((second["stem"], second["options"]), ("根据下图计算面积是多少？", []))
+            self.assertEqual(second["figures"], [{"bbox": [92, 592, 708, 868], "caption": "配图"}])
+            self.assertLess(first["bbox"][3], second["bbox"][1])
+
+    def test_separate_unnumbered_questions_and_continuations(self):
+        first = ("长方形面积是多少？", 50, 50, 600, 90)
+        boxes = layout(("text", 40, 40, 620, 100), ("text", 40, 360, 620, 420))
+        second = ("哪项正确？", 50, 370, 500, 410)
+        items = layout_ocr.questions(page(first, second), boxes, 1000, 1000)
+        self.assertEqual([q["stem"] for q in items], [first[0], second[0]])
+        for text in ("（1）求长？", "②求宽？", "再求周长？", "图1 面积是多少？", "A. 多少米？"):
+            item, = layout_ocr.questions(page(first, (text, *second[1:])), boxes, 1000, 1000)
+            self.assertEqual(item["stem"], first[0] + "\n" + text)
+        for regions, line in ((layout(("text", 40, 40, 620, 420)), second),
+                              (layout(("figure_title", 40, 360, 620, 420)), second),
+                              ([], ("求周长？", 50, 100, 500, 140))):
+            item, = layout_ocr.questions(page(first, line), regions, 1000, 1000)
+            self.assertEqual(item["stem"], first[0] + "\n" + line[0])
+
+    def test_distant_option_with_question_mark_and_unfinished_prompt_stay_in_block(self):
+        words = page(("观察下图，", 50, 50, 420, 90), ("下列哪项正确？", 50, 350, 600, 390),
+                     ("A. 甲", 50, 400, 200, 440), ("B. 乙", 50, 450, 200, 490),
+                     ("C. 如何计算？", 50, 760, 500, 800))
+        item, = layout_ocr.questions(words, [], 1000, 1000)
+        self.assertEqual(item["stem"], "观察下图，\n下列哪项正确？")
+        self.assertEqual(item["options"], ["甲", "乙", "如何计算？"])
+
     def test_unnumbered_columns_with_parallel_stems_and_figures(self):
         words = page(("根据下表计算总量是多少？", 510, 40, 940, 80),
                      ("图中哪一个位置最合适（ ）", 20, 55, 390, 90),

@@ -23,8 +23,11 @@ from result_contract import build_result
 
 LAYOUT = "PP-DocLayoutV4"
 CAPTIONS = {"image": "配图", "chart": "图表", "table": "表格"}
+TITLE_LABELS = {"figure_title", "table_title", "caption"}
 TITLE = re.compile(r"(?:图|表)\s*[一二三四五六七八九十\d甲乙丙丁]+(?:[-.－]\d+)*|[（(]?[甲乙丙丁][）)]?")
 BLANK = re.compile(r"_|[=＝]\s*[.。·]\s*$", re.M)
+SUBQUESTION = re.compile(r"[（(]\s*[一二三四五六七八九十\d]+\s*[）)]|[①-⑳]|第\s*\d+\s*问")
+CONTINUATION = ("再", "并", "继续", "接着", "进一步", "然后", "那么", "由此", "根据上", "则", "请说明理由")
 
 
 def load_layout(root: Path):
@@ -88,7 +91,7 @@ def _figures(layout, words):
             continue
         figures.append((box, CAPTIONS[label]))
 
-    titles = [box for box, label in layout if label in ("figure_title", "table_title", "caption")]
+    titles = [box for box, label in layout if label in TITLE_LABELS]
     titles.extend(box for box, text in words if TITLE.fullmatch(text))
     crops = []
     for box, caption in figures:
@@ -104,8 +107,7 @@ def _figures(layout, words):
     # Ignore text inside logos too, and spurious OCR rectangles enclosing a diagram.
     masks = [b for b, _ in figures + crops]
     words = [(w, text) for w, text in words if not any(w.overlap(f) > .5 * min(w.area, f.area) for f in masks)]
-    obstacles = [b for b, _ in words + crops]
-    return words, [(_pad(b, obstacles), label) for b, label in crops]
+    return words, crops
 
 
 def _cue(text):
@@ -187,17 +189,43 @@ def _parse(text):
     return text, []
 
 
+def _new_question(block, box, text, regions, captions):
+    previous, last = block[-1]
+    # Require whitespace of at least one line and no shared text region.
+    if box.y - previous.b < max(40, min(previous.b - previous.y, box.b - box.y)):
+        return False
+    if not _cue(text) or not any(ch.isalnum() for ch in text):
+        return False
+    if cpu_ocr.OPTION.match(text) or SUBQUESTION.match(text) or text.startswith(CONTINUATION):
+        return False
+    if text.startswith(("图", "表")) and TITLE.match(text):
+        return False
+    if any(c.overlap(box) > box.area / 2 for c in captions):
+        return False
+    if any(p.overlap(box) > box.area / 2 and p.overlap(previous) > previous.area / 2 for p in regions):
+        return False
+    stem, options = _parse("\n".join(t for _, t in block))
+    if not any(ch.isalnum() for ch in stem):
+        return False
+    return bool(options) or (last.endswith(("?", "？")) and not cpu_ocr.OPTION.match(last)
+                             and not SUBQUESTION.match(last))
+
+
 def questions(page, boxes, width: int, height: int) -> list[dict]:
     layout = [(b, item["label"]) for item in boxes if (b := _box(item["coordinate"], width, height))]
     words = [(b, text.strip()) for coords, text in zip(page["rec_boxes"], page["rec_texts"], strict=True)
              if text.strip() and (b := _box(coords, width, height))]
     words, figures = _figures(layout, words)
     paragraphs = [b for b, label in layout if label == "text"]
+    captions = [b for b, label in layout if label in TITLE_LABELS]
     result = []
     for column, images, regions in _columns(words, figures, paragraphs):
+        # The raw gutter is at least 40 units, so an 8-unit crop margin stays in its column.
+        obstacles = [b for b, _ in column + images]
+        images = [(_pad(b, obstacles), label) for b, label in images]
         blocks = []
         for box, text in _lines(column):
-            if not blocks or cpu_ocr.NUMBER.match(text):
+            if not blocks or cpu_ocr.NUMBER.match(text) or _new_question(blocks[-1], box, text, regions, captions):
                 blocks.append([])
             blocks[-1].append((box, text))
         for i, block in enumerate(blocks):

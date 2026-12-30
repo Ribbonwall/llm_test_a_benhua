@@ -4,7 +4,11 @@
 
 把一张题图转成可核对的录题草稿。左侧放大原图，右侧按阅读顺序逐题核对：**一页多题有没有漏，配图和选项有没有串题，公式有没有丢负号。** 题干、选项和解析支持 Markdown 与本地 KaTeX 预览，渲染不改变 JSON。
 
-[演示视频](demo.mp4) 录于 `transcribe-figures-v2`，未展示当前的整题切片与多题导航。前段实录上传 004，用 `gpt-6.3-astra`（`ultra`）定位磁场图，再单独补全第二题（数学），展示答案「3 升」、考点和难度。后段依次回放 018、015、004。视频删减了部分等待时间，界面费用按每百万输入/输出 token 1/5 USD 的情景价估算。
+[30 秒演示](demo.mp4)（删减了部分等待时间）：
+
+1. **本地实跑**：上传 011，用 CPU 版面分析 + OCR 自动拆成两题，切换查看配图与整题切片，对照原图高亮区域。
+2. **离线回放，再联网补全**：切回 `gpt-6.3-astra`（`ultra`），回放 004 的 `transcribe-layout-v3` 转录结果。现场联网补全第 2 题（数学），查看答案「3 升」、难度和 JSON。
+3. **拒识回放**：查看非题图 015 的拒识结果。
 
 ## 核对流程
 
@@ -19,7 +23,7 @@
 
 ### 核对台：CPU 切题或旧版视觉回放
 
-[CPU 切题示例](results/layout.jsonl) 可回放版面分析 + OCR 的结果，无需安装 Paddle。[旧版记录](results/desk.jsonl) 与录屏同为 `transcribe-figures-v2`，含 004、018 的配图、004 的参考解答和 015 的拒识结果，没有整题框。
+[CPU 切题示例](results/layout.jsonl) 可回放版面分析 + OCR 的结果，无需安装 Paddle。[旧版记录](results/desk.jsonl) 仍为 `transcribe-figures-v2`，不是视频中的 v3 回放文件。它含 004、018 的配图、004 的参考解答和 015 的拒识结果，没有整题框。
 
 ```sh
 R=$(mktemp -d)
@@ -116,6 +120,7 @@ CPU 只做本地识别。若另配了视觉模型，CPU 识别后的 AI 补全�
 D=./dataset_a_vlm
 # 版面分析 + OCR（含整题框与配图）
 .venv-ocr/bin/python layout_ocr.py --models models --images "$D/images" --output layout.jsonl
+uv run python "$D/eval.py" --pred layout.jsonl --gt "$D/ground_truth.jsonl"
 # 文字基线与原始评分
 .venv-ocr/bin/python cpu_ocr.py --models models --images "$D/images" --output cpu.jsonl
 uv run python "$D/eval.py" --pred cpu.jsonl --gt "$D/ground_truth.jsonl"

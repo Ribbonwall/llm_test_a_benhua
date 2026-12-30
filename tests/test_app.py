@@ -2,6 +2,8 @@ import hashlib
 import io
 import json
 import os
+import shutil
+import subprocess
 import tempfile
 import threading
 import unittest
@@ -69,6 +71,54 @@ class AppTests(unittest.TestCase):
         for path in ("/app.py", "/../parser_core.py", "/api/replays/../../app.py"):
             self.assertEqual(self.request(path)[0], 404)
         self.parse.assert_not_called()
+
+    def test_only_local_katex_script_is_served(self):
+        self.start()
+        script = "/vendor/katex/katex.min.js"
+        page = self.request("/")[1].decode()
+        self.assertLess(page.index(script), page.index("/app.js"))
+        status, body = self.request(script)
+        self.assertEqual(status, 200)
+        # Unmodified dist/katex.min.js from npm katex@0.19.5.
+        self.assertEqual(hashlib.sha256(body).hexdigest(),
+                         "0a286f25c75d7a63975a52e146b022e0df4913952f45b29286bf3755986c2ccd")
+        for path in ("/vendor/katex/LICENSE", "/vendor/katex/katex.min.css", "/vendor/katex/../../app.py"):
+            self.assertEqual(self.request(path)[0], 404)
+        self.parse.assert_not_called()
+
+    @unittest.skipUnless(shutil.which("node"), "Node.js needed to run browser script")
+    def test_question_text_renders_only_paired_inline_math_and_preserves_fallbacks(self):
+        # Exercise the vendored renderer with just the DOM operations it needs for MathML.
+        script = r"""
+        const assert = require('node:assert/strict');
+        const tags = [], parts = [];
+        const node = () => ({style: {}, appendChild() {}, setAttribute() {}, querySelector() {}});
+        const context = {
+          MathMLElement: class {},
+          ResizeObserver: class { observe() {} },
+          document: {
+            compatMode: 'CSS1Compat', querySelector: node, createElement: node, createTextNode: node,
+            createElementNS(ns, tag) { tags.push(tag); return node(); },
+          },
+        };
+        context.window = context;
+        for (const file of ['vendor/katex/katex.min.js', 'app.js']) {
+          require('node:vm').runInNewContext(require('node:fs').readFileSync(file, 'utf8'), context);
+        }
+        const target = {append(...args) { parts.push(...args); }};
+        const prefix = String.raw`<b> $$x$$ \$ \(y\) `;
+        const invalid = String.raw` $\unknown$ `;
+        const tail = ' $ $ $open\nend$';
+        context.renderQuestionText(target, prefix + '$\\sqrt{2}$' + invalid + '$\\frac{1}{2}$' + tail);
+        assert.deepEqual(parts.map(v => typeof v === 'string' ? v : v.className),
+                         [prefix, 'formula', invalid, 'formula', tail]);
+        assert.equal(tags.filter(t => t === 'math').length, 2);
+        assert.ok(tags.includes('msqrt') && tags.includes('mfrac'));
+        context.window.katex = undefined;
+        context.renderQuestionText(target, '保持 $x$');
+        assert.equal(parts.at(-1), '保持 $x$');
+        """
+        subprocess.run(["node", "-e", script], cwd=app.WEB, check=True, timeout=10)
 
     def test_raw_upload_profiles_and_status_passthrough(self):
         self.start()

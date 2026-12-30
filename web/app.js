@@ -30,7 +30,15 @@ function note(text, kind = '') {
   statusLine.className = kind;
 }
 
+const formulaWidths = new ResizeObserver(entries => {
+  for (const {target} of entries) {
+    if (target.scrollWidth > target.clientWidth) target.tabIndex = 0;
+    else target.removeAttribute('tabindex');
+  }
+});
+
 function reset(title, help) {
+  formulaWidths.disconnect();
   cards.replaceChildren();
   cards.hidden = $('#json').disabled = true;
   $('#blank').hidden = false;
@@ -41,24 +49,72 @@ function reset(title, help) {
   note('');
 }
 
+function formulaPreview(tex) {
+  if (!window.katex || !window.MathMLElement) return null;
+  const span = document.createElement('span');
+  span.className = 'formula';
+  try {
+    katex.render(tex, span, {
+      output: 'mathml', trust: false, throwOnError: true, maxSize: 10, maxExpand: 200,
+      errorColor: '#cc0000',
+    });
+  } catch {
+    return null;
+  }
+  // KaTeX marks blocked commands in its error color instead of throwing.
+  if (span.querySelector('mstyle[mathcolor="#cc0000"]')) return null;
+  formulaWidths.observe(span);
+  return span;
+}
+
+function renderQuestionText(target, text) {
+  let start = -1, cursor = 0, failed = false;
+  // Consume escaped characters together. Never pair across a newline or a run of dollars.
+  for (const match of text.matchAll(/\\[^\r\n]|\$+|[\r\n]/g)) {
+    if (match[0].startsWith('\\')) continue;
+    if (match[0] !== '$') {
+      start = -1;
+      continue;
+    }
+    if (start < 0) {
+      start = match.index;
+      continue;
+    }
+    const tex = text.slice(start + 1, match.index);
+    if (tex.trim()) {
+      const formula = formulaPreview(tex);
+      if (formula) {
+        target.append(text.slice(cursor, start), formula);
+        cursor = match.index + 1;
+      } else {
+        failed = true;
+      }
+    }
+    start = -1;
+  }
+  target.append(text.slice(cursor));
+  return failed;
+}
+
 function render(row, replay) {
   const {status, questions, meta = {}} = row;
   const labels = {ok: '识别完成', review: '需要复核', rejected: '已拒识', error: '识别异常'};
   const source = replay ? '离线回放' : '实时识别';
   const profile = {full: '完整', small: '精简'}[meta.profile];
+  let formulaFailed = false;
   for (const [i, question] of questions.entries()) {
     const card = document.createElement('article');
     const heading = document.createElement('h3');
     heading.textContent = `第 ${i + 1} 题`;
     const stem = document.createElement('p');
-    stem.textContent = question.stem;
+    if (renderQuestionText(stem, question.stem)) formulaFailed = true;
     card.append(heading, stem);
     if (question.options.length) {
       const options = document.createElement('ol');
       options.type = 'A';
       for (const option of question.options) {
         const li = document.createElement('li');
-        li.textContent = option;
+        if (renderQuestionText(li, option)) formulaFailed = true;
         options.append(li);
       }
       card.append(options);
@@ -73,7 +129,8 @@ function render(row, replay) {
     status === 'rejected' || meta.error_type === 'invalid_image' ? '请更换题图后再试。' : '保留了原图，可点击「重试识别」。';
   $('#action').textContent = !replay && status === 'error' ? '重试识别' : replay ? '开始识别' : '重新识别';
   const message = status === 'ok' ? `共 ${questions.length} 题` : row.notice;
-  note([source, profile, labels[status], message].filter(Boolean).join(' · '), status);
+  const warning = formulaFailed ? '部分公式无法预览，已显示原文。' : '';
+  note([source, profile, labels[status], message, warning].filter(Boolean).join(' · '), status);
   if (meta.elapsed_ms != null) $('#elapsed').textContent = `${(meta.elapsed_ms / 1000).toFixed(2)} s`;
   if (meta.cost_usd != null) $('#cost').textContent = `$${meta.cost_usd.toLocaleString('en-US', {maximumSignificantDigits: 5})}`;
   $('#tokens').textContent = `${meta.input_tokens ?? '—'} / ${meta.output_tokens ?? '—'}`;

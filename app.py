@@ -18,6 +18,7 @@ ASSETS = {
     "/": ("index.html", "text/html"),
     "/app.css": ("app.css", "text/css"),
     "/app.js": ("app.js", "text/javascript"),
+    "/vendor/katex/katex.min.js": ("vendor/katex/katex.min.js", "text/javascript"),
 }
 MAX_UPLOAD = 10 * 1024 * 1024
 MAX_PREDICTIONS = 16 * 1024 * 1024

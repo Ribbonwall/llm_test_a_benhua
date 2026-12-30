@@ -5,6 +5,8 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <title>题页 · 录题核对台</title>
   <link rel="stylesheet" href="/app.css">
+  <!-- npm katex@0.19.5 · dist/katex.min.js · MIT (web/vendor/katex/LICENSE) -->
+  <script src="/vendor/katex/katex.min.js" defer></script>
   <script src="/app.js" defer></script>
 </head>
 <body>
@@ -106,7 +108,7 @@
   <dialog aria-labelledby="jsonTitle">
     <div class="bar">
       <h2 id="jsonTitle">结构化 JSON</h2>
-      <button id="copy" type="button">复制 JSON</button>
+      <button id="copy" type="button" autofocus>复制 JSON</button>
       <form method="dialog"><button aria-label="关闭" type="submit">×</button></form>
     </div>
     <p role="status" id="copied"></p>

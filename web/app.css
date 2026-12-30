@@ -72,8 +72,16 @@ progress { accent-color: var(--teal); margin-top: 16px; }
 article { background: white; padding: 20px 22px; border: 1px solid var(--line); border-radius: 10px; }
 article + article { margin-top: 14px; }
 article h3 { font-size: .88rem; color: var(--teal); margin-bottom: 8px; }
+article:has(.formula[tabindex]) h3::after {
+  content: '长公式可左右滑动'; margin-left: 12px; font-weight: normal; color: var(--muted);
+}
 article p, li { white-space: pre-wrap; overflow-wrap: anywhere; line-height: 1.85; }
 article p { font-size: 1.1rem; }
+.formula {
+  display: inline-block; vertical-align: middle; max-width: 100%; overflow-x: auto;
+  white-space: nowrap; line-height: normal; padding: .4em .1em; margin-block: -.15em; font-size: 1.15em;
+}
+.formula math { font-family: 'STIX Two Math', 'Cambria Math', 'Noto Sans Math', math; math-style: normal; }
 ol { border-top: 1px solid var(--line); padding: 12px 0 0 1.55rem; margin: 14px 0 0; }
 li { padding-left: 6px; }
 li + li { margin-top: 6px; }
@@ -84,7 +92,9 @@ dd { font-family: ui-monospace, monospace; overflow-wrap: anywhere; }
 .trace { grid-column: 1/-1; padding-top: 10px; border-top: 1px solid #eaede9; }
 .trace dt { flex: none; }
 dialog { width: min(92%, 760px); max-height: 90dvh; padding: 0; color: var(--ink); }
-dialog::backdrop { background: #112c2880; }
+dialog:modal { display: flex; flex-direction: column; overscroll-behavior: contain; }
+dialog::backdrop { background: #112c2880; overflow: hidden; overscroll-behavior: contain; }
+dialog .bar { flex-wrap: wrap; }
 dialog form button { font-size: 1.3rem; }
 pre { padding: 22px; max-height: 62dvh; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; color: var(--teal); background: #f8faf7; }
 @media (max-width: 800px) {
@@ -106,6 +116,7 @@ pre { padding: 22px; max-height: 62dvh; overflow: auto; white-space: pre-wrap; o
   small { display: none; }
   .bar, h2 { gap: 6px; }
   .bar button { padding-inline: 8px; }
+  article, pre { padding: 14px; }
   h2 { font-size: 1rem; }
   dl { column-gap: 6px; font-size: .88rem; }
   dt { font-size: .73rem; }

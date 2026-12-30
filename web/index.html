@@ -1,0 +1,116 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>题页 · 录题核对台</title>
+  <link rel="stylesheet" href="/app.css">
+  <script src="/app.js" defer></script>
+</head>
+<body>
+  <header>
+    <div class="wrap masthead">
+      <h1>
+        <svg width="40" height="40" viewBox="0 0 40 40" aria-hidden="true">
+          <rect width="40" height="40" rx="11" fill="#12594e"/>
+          <path d="M10 9h15l5 5v17H10z" fill="#fffdf3"/>
+          <path d="M24 9v6h6" fill="#abcac0"/>
+          <path d="M14 16h6m-6 4h12m-12 4h6" stroke="#12594e" stroke-width="1.8"/>
+          <path d="m22 27 3 3 8-9" stroke="#ed825c" stroke-width="3" fill="none"/>
+        </svg>
+        题页 <span>录题核对台</span>
+      </h1>
+      <form id="parse" action="/api/parse" method="post">
+        <fieldset>
+          <legend class="sr">识别模式</legend>
+          <input class="sr" id="full" name="profile" type="radio" value="full" checked>
+          <label for="full">完整 <small>FULL</small></label>
+          <input class="sr" id="small" name="profile" type="radio" value="small">
+          <label for="small">精简 <small>SMALL</small></label>
+        </fieldset>
+        <button class="primary" id="submit" type="submit" disabled>
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 8V4h5m8 0h5v4m0 8v4h-5m-8 0H3v-4M2 12h20"/></svg>
+          <span id="action">开始识别</span>
+        </button>
+      </form>
+    </div>
+  </header>
+  <main class="wrap">
+    <section class="replays" hidden>
+      <h2><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 10a9 9 0 1 1 1 7M3 4v6h6m3-3v6l4 2"/></svg>离线回放</h2>
+      <div id="samples"></div>
+    </section>
+    <div class="desk">
+      <section class="panel" id="original">
+        <div class="bar">
+          <h2><span aria-hidden="true">01</span>题目原图</h2>
+          <button id="change" type="button" hidden>更换图片</button>
+        </div>
+        <div class="paper">
+          <div class="center" id="drop">
+            <svg width="170" height="132" viewBox="0 0 170 132" aria-hidden="true">
+              <g transform="rotate(-12 82 68)"><rect x="39" y="18" width="79" height="97" rx="5" fill="#d4e4da" stroke="#719687"/></g>
+              <g transform="rotate(6 85 66)">
+                <path d="M51 12h60l15 15v89H47V16q0-4 4-4Z" fill="#fffef9" stroke="#285d54" stroke-width="2"/>
+                <path d="M111 12v15h15" fill="#e0ebe3" stroke="#285d54" stroke-width="1.6"/>
+                <path d="M61 34h29" stroke="#235b51" stroke-width="5"/>
+                <path d="M61 47h51m-51 8h39m-26 14h32m-32 13h27m-27 13h34" stroke="#a2bdb2" stroke-width="2.5"/>
+                <g fill="none" stroke="#447a6e"><circle cx="64" cy="69" r="3.5"/><circle cx="64" cy="82" r="3.5"/><circle cx="64" cy="95" r="3.5"/></g>
+              </g>
+              <g transform="rotate(37 130 82)"><rect x="125" y="45" width="11" height="66" rx="3" fill="#e78159" stroke="#81422b"/><path d="M125 107h11l-5.5 14Z" fill="#ffe5c3" stroke="#81422b"/><path d="M125 54h11m-11 3h11" stroke="white" stroke-width="2"/></g>
+            </svg>
+            <h3>拖入一张题图</h3>
+            <p id="formats">PNG、JPG 或 WebP，最大 10 MB</p>
+            <input class="sr" id="file" form="parse" type="file" name="image" accept="image/png,image/jpeg,image/webp" aria-describedby="formats">
+            <label class="primary" for="file"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 16V3m-5 5 5-5 5 5M4 15v5h16v-5"/></svg>选择图片</label>
+          </div>
+          <div id="viewport" role="region" aria-label="题图预览，可滚动" tabindex="0" hidden>
+            <img id="photo" alt="待核对的题目原图">
+          </div>
+        </div>
+        <div class="foot" id="tools" hidden>
+          <span id="filename"></span>
+          <button type="button" id="minus" aria-label="缩小原图">−</button>
+          <button type="button" id="fit" aria-label="恢复适应窗口">适应</button>
+          <button type="button" id="plus" aria-label="放大原图">+</button>
+        </div>
+      </section>
+      <section class="panel" id="result">
+        <div class="bar">
+          <h2><span aria-hidden="true">02</span>核对结果</h2>
+          <button id="json" type="button" disabled><b aria-hidden="true">{ }</b> 查看 JSON</button>
+        </div>
+        <div id="status" role="status"></div>
+        <div class="center" id="blank">
+          <svg width="78" height="78" viewBox="0 0 78 78" aria-hidden="true">
+            <circle cx="39" cy="39" r="39" fill="#edf3ef"/>
+            <g stroke="#568175" stroke-width="2" stroke-linecap="round" fill="#fff">
+              <rect x="23" y="17" width="30" height="42" rx="3"/>
+              <path d="M30 27h16m-16 7h11m-11 7h5"/><circle cx="49" cy="48" r="10"/><path d="m56 56 7 7" stroke-width="4"/>
+            </g>
+          </svg>
+          <h3 id="title">等待录入</h3>
+          <p id="help">识别后，在这里逐题核对题干和选项。</p>
+          <progress hidden aria-label="正在识别"></progress>
+        </div>
+        <div id="cards" role="region" aria-label="题干和选项" tabindex="0" hidden></div>
+        <dl>
+          <div><dt>识别耗时</dt><dd id="elapsed">—</dd></div>
+          <div><dt>预估成本</dt><dd id="cost">—</dd></div>
+          <div><dt>Token · 输入 / 输出</dt><dd id="tokens">—</dd></div>
+          <div class="trace"><dt>追踪号</dt><dd id="trace">—</dd></div>
+        </dl>
+      </section>
+    </div>
+  </main>
+  <dialog aria-labelledby="jsonTitle">
+    <div class="bar">
+      <h2 id="jsonTitle">结构化 JSON</h2>
+      <button id="copy" type="button">复制 JSON</button>
+      <form method="dialog"><button aria-label="关闭" type="submit">×</button></form>
+    </div>
+    <p role="status" id="copied"></p>
+    <pre role="region" aria-labelledby="jsonTitle" tabindex="0"><code></code></pre>
+  </dialog>
+</body>
+</html>

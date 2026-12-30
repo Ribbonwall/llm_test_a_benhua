@@ -1,19 +1,24 @@
+import base64
 import hashlib
 import io
 import json
 import os
 import shutil
 import subprocess
+import sys
 import tempfile
 import threading
 import unittest
+from concurrent.futures import ThreadPoolExecutor
 from http.client import HTTPConnection
 from pathlib import Path
-from unittest.mock import patch
+from types import SimpleNamespace
+from unittest.mock import ANY, Mock, patch
 
 from PIL import Image
 
 import app
+import cpu_ocr
 
 
 def png(color="white"):
@@ -39,8 +44,9 @@ class AppTests(unittest.TestCase):
         self.parse = parser.start()
         self.addCleanup(parser.stop)
 
-    def start(self, replay=False):
-        with patch.dict(os.environ, VLM_REPLAY_DIR=str(self.root) if replay else ""):
+    def start(self, replay=False, model="", models="", paddle=""):
+        with patch.dict(os.environ, VLM_REPLAY_DIR=str(self.root) if replay else "",
+                        VLM_MODEL=model, VLM_MODELS=models, PADDLE_MODELS_DIR=paddle):
             server = app.make_server(0)
         self.assertEqual(server.server_address[0], "127.0.0.1")
         self.port = server.server_port
@@ -111,6 +117,149 @@ class AppTests(unittest.TestCase):
             data, sample_id, selected = self.parse.call_args.args
             self.assertEqual((data, selected), (app.PNG, profile))
             self.assertRegex(sample_id, r"^[0-9a-f]{32}$")
+
+    def start_models(self):
+        efforts = {"base": ("low",), "glm-5.3-flash": ("low", "medium", "high")}
+        with patch.object(app.core, "efforts_for", efforts.__getitem__, create=True):
+            self.start(model=" base ", models=" glm-5.3-flash,base, ,paddle-cpu,glm-5.3-flash")
+
+    def test_methods_and_explicit_parse(self):
+        self.start_models()
+        status, body = self.request("/api/methods")
+        self.assertEqual(status, 200)
+        self.assertEqual(json.loads(body), {
+            "models": ["base", "glm-5.3-flash"], "default_model": "base", "cpu": False,
+            "efforts": {"base": ["low"], "glm-5.3-flash": ["low", "medium", "high"]},
+        })
+        self.assertEqual(self.request("/api/methods", Origin="https://elsewhere.invalid")[0], 403)
+        self.parse.assert_not_called()
+        data = png()
+        self.parse.return_value = {"status": "ok"}
+        path = "/api/parse?profile=small&model=glm-5.3-flash&effort=high"
+        self.assertEqual(self.request(path, data)[0], 200)
+        self.parse.assert_called_once_with(data, ANY, "small", model_override="glm-5.3-flash",
+                                           effort="high", with_figures=True)
+        self.assertRegex(self.parse.call_args.args[1], r"^[0-9a-f]{32}$")
+
+    def test_reject_unavailable_or_ambiguous_methods(self):
+        self.start_models()
+        for query in ("profile=full&model=base&effort=high", "profile=full&model=paddle-cpu&effort=low",
+                      "profile=small&model=base%20&effort=low", "profile=full&model=BASE&effort=low",
+                      "profile=small&model=base", "profile=small&effort=low", "profile=full&profile=full",
+                      "profile=small&model=base&effort=low&model=base", "profile=full&foo=bar",
+                      "profile=large&model=base&effort=low", "profile=full&model=base&effort=low&effort=low"):
+            with self.subTest(query=query):
+                self.assertEqual(self.request("/api/parse?" + query, app.PNG)[0], 400)
+        self.parse.assert_not_called()
+
+    def test_cpu_requires_models_and_dependencies(self):
+        with patch.object(app, "find_spec", return_value=True):
+            with patch.dict(os.environ, PADDLE_MODELS_DIR=str(self.root)):
+                self.assertIsNone(app.configured_cpu())
+        for model in (cpu_ocr.DET, cpu_ocr.REC):
+            (self.root / (model + "_infer")).mkdir()
+        with patch.object(app, "find_spec", side_effect=lambda name: name == "paddleocr"):
+            self.start(paddle=str(self.root))
+        self.assertEqual(json.loads(self.request("/api/methods")[1]),
+                         {"models": [], "default_model": "", "cpu": False, "efforts": {}})
+
+    def test_cpu_lazy_cached_and_temporary_image(self):
+        det, rec = (self.root / (name + "_infer") for name in (cpu_ocr.DET, cpu_ocr.REC))
+        det.mkdir()
+        rec.mkdir()
+        data = png()
+        ids = set()
+        engine = Mock()
+        engine.predict.return_value = [{"rec_boxes": [[0, 0, 1, 1]], "rec_texts": ["1. 多少？"]}]
+        with (
+            patch.object(app, "find_spec", return_value=True),
+            patch.object(cpu_ocr, "load_engine", return_value=engine) as load,
+            patch.object(cpu_ocr, "_write_log", return_value=True),
+        ):
+            self.start(paddle=str(self.root))
+            self.assertTrue(json.loads(self.request("/api/methods")[1])["cpu"])
+            path = "/api/parse?profile=full&model=paddle-cpu&effort="
+            self.assertEqual(self.request(path + "medium", data)[0], 400)
+            self.assertEqual(self.request(path + "low", b"not an image")[0], 400)
+            load.assert_not_called()
+            with ThreadPoolExecutor(2) as pool:
+                requests = [pool.submit(self.request, path + "low", data) for _ in range(2)]
+            for request in requests:
+                status, body = request.result()
+                self.assertEqual(status, 200)
+                row = json.loads(body)
+                self.assertEqual(row["meta"]["model"], "paddle-cpu")
+                self.assertEqual(row["meta"]["image_sha256"], hashlib.sha256(data).hexdigest())
+                self.assertEqual(row["questions"][0]["question_id"], row["id"] + "#1")
+                ids.add(row["id"])
+            paths = [Path(call.args[0]) for call in engine.predict.call_args_list]
+            self.assertEqual(len(ids), 2)
+            self.assertEqual({path.stem for path in paths}, ids)
+            self.assertFalse(any(path.exists() for path in paths))
+            load.assert_called_once_with(det, rec)
+            with patch.object(cpu_ocr, "transcribe", side_effect=RuntimeError("private")) as transcribe:
+                self.assertEqual(self.request(path + "low", data), (500, b""))
+                self.assertFalse(transcribe.call_args.args[1].exists())
+        self.parse.assert_not_called()
+
+    def enrich_payload(self, data):
+        return {"image": base64.b64encode(data).decode(), "image_sha256": hashlib.sha256(data).hexdigest(),
+                "model": "glm-5.3-flash", "effort": "high",
+                "question": {"question_id": "abc#1", "order": 1, "stem": "如图", "options": ["a", "b"],
+                             "figures": [{"bbox": [20, 40, 230, 250], "caption": ""}]}}
+
+    def post_enrich(self, payload, **headers):
+        headers.setdefault("Content-Type", "application/json; charset=utf-8")
+        body = payload if isinstance(payload, bytes) else json.dumps(payload).encode()
+        return self.request("/api/enrich", body, **headers)
+
+    def test_enrich_forwards_verified_image_and_single_question(self):
+        self.start_models()
+        data = png()
+        payload = self.enrich_payload(data)
+        result = {"status": "review", "answer": "A", "notice": "请核对"}
+        enrich = Mock(return_value=result)
+        with patch.dict(sys.modules, enrich=SimpleNamespace(enrich=enrich)):
+            plain = payload["question"].copy()
+            del plain["figures"]
+            for question in (plain, payload["question"], dict(plain, figures=[], option_labels=["A", "B"]),
+                             dict(plain, figures=[{"bbox": [0, 1.5, 1000, 1000], "caption": "图"}])):
+                code, body = self.post_enrich(dict(payload, question=question))
+                self.assertEqual(code, 200)
+                self.assertEqual(json.loads(body), result)
+                enrich.assert_called_with(data, question, "glm-5.3-flash", "high")
+            enrich.side_effect = RuntimeError("private")
+            self.assertEqual(self.post_enrich(payload), (500, b""))
+        self.parse.assert_not_called()
+
+    def test_enrich_guards_before_inference(self):
+        self.start_models()
+        data = png()
+        payload = self.enrich_payload(data)
+        enrich = Mock()
+        with patch.dict(sys.modules, enrich=SimpleNamespace(enrich=enrich)):
+            self.assertEqual(self.post_enrich(payload, Origin="https://elsewhere.invalid")[0], 403)
+            self.assertEqual(self.post_enrich(payload, **{"Content-Type": "text/plain"})[0], 415)
+            with patch.object(app, "MAX_UPLOAD", len(data) - 1):
+                self.assertEqual(self.post_enrich(payload)[0], 413)
+            self.assertEqual(self.post_enrich(payload, **{"Content-Length": "20000000"})[0], 413)
+            for bad in (b"{", b"[]", b'{"model":"base",' + json.dumps(payload).encode()[1:],
+                        self.enrich_payload(b"not an image"), dict(payload, image_sha256="0" * 64),
+                        dict(payload, image="data:image/png;base64," + payload["image"]),
+                        dict(payload, image=payload["image"] + "!"), dict(payload, model="paddle-cpu"),
+                        dict(payload, model="base"), dict(payload, model=[]), dict(payload, model="unknown"),
+                        dict(payload, effort="extra"), dict(payload, question=[]), dict(payload, extra=True)):
+                self.assertEqual(self.post_enrich(bad)[0], 400)
+            for changes in ({"order": True}, {"question_id": "abc#2"}, {"stem": " "}, {"options": [1]},
+                            {"option_labels": ["B", "A"]}, {"figures": {}}, {"figures": [None]},
+                            {"figures": [{"bbox": [0, 0, 1, 1], "caption": 123}]}, {"answer": "A"}):
+                question = dict(payload["question"], **changes)
+                self.assertEqual(self.post_enrich(dict(payload, question=question))[0], 400)
+            for bbox in ([0, 0, 1], [1, 0, 1, 1], [0, 2, 1, 1], [0, 0, 1001, 1], [-1, 0, 1, 1],
+                         [False, 0, 1, 1], [0, 0, float("nan"), 1], [0, 0, "1", 1]):
+                payload["question"]["figures"][0]["bbox"] = bbox
+                self.assertEqual(self.post_enrich(payload)[0], 400)
+            enrich.assert_not_called()
 
     def test_request_guards_and_sanitized_exception(self):
         self.start()

@@ -1,6 +1,8 @@
 # 题图转录实验：先看有没有漏题，再看公式是否抄对
 
-我会选 **GLM-5.3-Flash（small）+ TeX 规范化**生成待核对草稿。20 图中它没有调用失败，题数全对，按序完全匹配的选项组从 7/12 提升到 11/12。但第 004 图仍漏字、疑似多写矢量符号，不能据此自动入库。CPU 适合不能传图的场景，需人工重新检查分题。完整精度见[机器可读摘要](results/summary.json)。
+**实验范围：** 主实验评估历史转录流程，VLM 均使用 `transcribe-v1` 和 `reasoning.effort=low`，辅助 Judge 也用 `low`；CPU 无此参数。分数、耗时和成本不代表 Web 配图定位、AI 补全或更高推理强度下的表现。最高档补测单列，不替代主实验成绩。当前默认最高档，复现主实验请显式指定 `--effort low`。见[提示词原文](PROMPTS.md)。
+
+在这组条件下，我会选 **GLM-5.3-Flash（small）+ TeX 规范化**生成待核对草稿。20 图中它没有调用失败，题数全对，按序完全匹配的选项组从 7/12 提升到 11/12。但第 004 图仍漏字、疑似多写矢量符号，不能据此自动入库。CPU 适合不能传图的场景，需人工重新检查分题。完整精度见[机器可读摘要](results/summary.json)。
 
 ## 全量结果：20 图，21 题，含 2 张非题图
 
@@ -43,7 +45,7 @@ CPU 在 M1 Pro 上用 4 线程跑 PP-OCRv6 small 检测与识别，输入原图�
 
 ### 诊断：仅补跑首轮 429 失败图
 
-每个模型保留首轮 18 张成功预测，只替换下表中的两张失败图。已逐图核对原图 SHA-256、模型、提示词版本和 `profile` 一致，补跑保留 `--raw-tex`，改用 `--interval 8`。以下是补齐 20 图后用官方脚本重算的总分：
+每个模型保留首轮 18 张成功预测，只替换下表中的两张失败图。已逐图核对原图 SHA-256、模型、提示词版本和 `profile` 一致，补跑保留 `--effort low --raw-tex`，改用 `--interval 8`。以下是补齐 20 图后用官方脚本重算的总分：
 
 | 模型 | 替换图号 | 原始输出 | TeX 规范化 |
 |---|---|---:|---:|
@@ -70,6 +72,14 @@ CPU 在 M1 Pro 上用 4 线程跑 PP-OCRv6 small 检测与识别，输入原图�
 
 用 `gpt-6.2-sol` 对 Flash 规范化结果做 **6 张定向抽检**（已核对预测摘要）：004 得 85、待复核，011、015、016、017、018 各 100。Judge 并非人工金标，**尚未完成人审**。建议先双人对图核对以上三例，再按来源留出多栏、密集公式和非题图盲测；20 图单轮、仅两张负例，不足以估计上线误拒率或尾延迟。
 
+## 最高档补测
+
+`glm-5.3-flash` 使用 `high`，沿用 `transcribe-v1`（非 Web 配图 v2）和 `small`（长边上限 768），开启默认 TeX 规范化。[首轮 20 图](results/flash-high.jsonl) 用 `--interval 4`，9 张因 429 失败，保留失败行得 **62.70 分**。
+
+仅对失败的 9 张[同档重试](results/flash-high-retry.jsonl)，改用 `--interval 9`，全部恢复。补齐后 20 图官方得分 **96.12805937559663 分**，题数全对，关键项召回 84.17%。成功行平均耗时 5193.05 ms，不含先前失败的额外耗时。补齐结果仅用于诊断，不代表端到端表现。旧 `low` 规范化后为 98.37 分；两轮不是严格的对照实验，不能据此认定档位越高越准。
+
+Web 仅在 004、018、015 做冒烟测试。`gpt-6.3-astra` 和 `gpt-6.2-sol` 用 `ultra` 均在 004 定位到磁场图，GLM `high` 有一次 `invalid_response`。请求最高档不证明后端实际执行的推理强度。
+
 ## 复现
 
 在仓库根目录用 Python 3.11、uv；准备可信官方数据包，按 [README 的 CPU 对照](README.md#cpu-对照) 创建 `.venv-ocr`、安装依赖并将两个模型解压到 `models/`。按 README 配置支持这三个模型的服务并安全注入凭据。使用新的私有输出目录；在线推理和 Judge 会产生费用。下例逐轮执行，不刻意重造负载重叠；限流和输出可能变化。
@@ -82,7 +92,7 @@ export VLM_INPUT_USD_PER_M=1 VLM_OUTPUT_USD_PER_M=5
 .venv-ocr/bin/python cpu_ocr.py \
   --models models --images "$D/images" --output "$B/cpu.jsonl"
 for m in glm-5.3-flash gpt-6.2-sol gpt-6.3-astra; do
-  VLM_MODEL=$m uv run infer.py --images "$D/images" --output "$B/$m.jsonl" \
+  VLM_MODEL=$m uv run infer.py --effort low --images "$D/images" --output "$B/$m.jsonl" \
     --profile small --interval 6 --raw-tex || echo "检查 $m 的错误行，勿删行"
   name=$m; if [ "$m" = glm-5.3-flash ]; then name=flash; fi
   uv run analyze.py --normalize-from "$B/$m.jsonl" --output "$B/$name-norm.jsonl"
@@ -98,7 +108,7 @@ uv run analyze.py --dataset "$D" --pred "$B"/*.jsonl > "$B/analysis.json"
   export VLM_MODEL="$JUDGE_MODEL"
   export VLM_BASE_URL="${JUDGE_BASE_URL:?请指定评测网关}"
   export VLM_API_KEY="${JUDGE_API_KEY:?请预设评测密钥}"
-  uv run judge.py --images "$D/images" \
+  uv run judge.py --effort low --images "$D/images" \
     --pred "$B/flash-norm.jsonl" --output "$B/judge-flash.jsonl" \
     --ids a_pub_004 a_pub_011 a_pub_015 a_pub_016 a_pub_017 a_pub_018
 )

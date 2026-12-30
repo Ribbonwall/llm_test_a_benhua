@@ -13,6 +13,7 @@ from PIL import Image
 
 import infer
 import parser_core as core
+from result_contract import validate_result
 
 
 def picture(fmt="PNG", size=(24, 12)):
@@ -70,7 +71,7 @@ class ParserTests(unittest.TestCase):
             body = json.loads(request.data)
             self.assertIs(body["stream"], True)
             self.assertIs(body["store"], False)
-            self.assertEqual(body["reasoning"], {"effort": "low"})
+            self.assertEqual(body["reasoning"], {"effort": "high"})
             self.assertEqual(body["model"], "fake-model")
             self.assertTrue(body["instructions"])
             user, = body["input"]
@@ -85,6 +86,132 @@ class ParserTests(unittest.TestCase):
                 self.assertEqual(png.size, size)
             payloads.append(body)
         self.assertEqual(*payloads)
+
+    def test_request_defaults_and_custom_text(self):
+        default = json.loads(core._request("model", self.image).data)
+        self.assertEqual(default["instructions"], core.INSTRUCTIONS)
+        self.assertEqual(default["input"][0]["content"][0]["text"], core.INPUT_TEXT)
+        self.assertEqual(default["reasoning"], {"effort": "high"})
+        custom = json.loads(core._request("model", self.image, effort="medium",
+                                          instructions="指令", input_text="输入").data)
+        self.assertEqual(custom["instructions"], "指令")
+        self.assertEqual(custom["input"][0]["content"][0]["text"], "输入")
+        self.assertEqual(custom["reasoning"], {"effort": "medium"})
+        with self.assertRaises(ValueError):
+            core._request("model", self.image, effort="auto")
+        for args in ({"model_override": " "}, {"effort": "auto"}):
+            with self.assertRaises(ValueError):
+                core.parse_image(self.image, "a", **args)
+        self.send.assert_not_called()
+
+    def test_model_specific_efforts_and_maximum_by_default(self):
+        standard = ("low", "medium", "high")
+        extended = standard + ("xhigh", "max", "ultra")
+        for model, choices in (("gpt-6.3-astra", extended), ("gpt-6.2-sol", extended),
+                               ("glm-5.3-flash", standard), ("gpt-6.3-astra-preview", standard),
+                               ("GPT-6.2-SOL", standard), ("unknown", standard)):
+            with self.subTest(model=model):
+                self.assertEqual(core.efforts_for(model), choices)
+                body = json.loads(core._request(model, self.image).data)
+                self.assertEqual(body["reasoning"], {"effort": choices[-1]})
+                for effort in choices:
+                    body = json.loads(core._request(model, self.image, effort=effort).data)
+                    self.assertEqual(body["reasoning"], {"effort": effort})
+                self.send.return_value = response([])
+                row = core.parse_image(self.image, "a", model_override=model)
+                body = json.loads(self.send.call_args.args[0].data)
+                self.assertEqual(body["reasoning"], {"effort": choices[-1]})
+                for record in (row["meta"], self.logs()[-1]):
+                    self.assertEqual(record["effort"], choices[-1])
+
+    def test_unsupported_effort_rejected_for_override_without_fallback(self):
+        self.env["VLM_MODEL"] = "gpt-6.3-astra"
+        for effort in ("", "xhigh", "max", "ultra"):
+            with self.assertRaises(ValueError):
+                core._request("glm-5.3-flash", self.image, effort=effort)
+            with self.assertRaises(ValueError):
+                core.parse_image(self.image, "a", model_override="glm-5.3-flash", effort=effort)
+        self.send.assert_not_called()
+
+    def test_figure_prompt_model_override_and_raw_tex(self):
+        figures = [{"bbox": [0, 50, 450, 600], "caption": "几何图"},
+                   {"bbox": [500.5, 650, 1000, 1000], "caption": "电路图"}]
+        questions = [{"stem": "无图", "options": [], "figures": []},
+                     {"stem": "$x^2$", "options": ["A. 甲", "B. 乙"], "figures": figures}]
+        self.send.return_value = response(questions)
+        before = self.env.copy()
+        row = core.parse_image(self.image, "a", raw_tex=True, model_override="second-model",
+                               effort="high", with_figures=True)
+        self.assertEqual(self.env, before)
+        validate_result(row)
+        self.assertEqual(row["status"], "ok")
+        first, second = row["questions"]
+        self.assertEqual(first["figures"], [])
+        self.assertEqual(second["figures"], figures)
+        self.assertEqual(second["stem"], "$x^2$")
+        self.assertEqual(second["options"], ["甲", "乙"])
+        body = json.loads(self.send.call_args.args[0].data)
+        self.assertEqual(body["model"], "second-model")
+        self.assertEqual(body["reasoning"], {"effort": "high"})
+        self.assertEqual(body["input"][0]["content"][0]["text"], core.FIGURES_INPUT_TEXT)
+        for word in ("figures", "bbox", "caption", "整页", "1000", "矢量", "大小写", "单位", "表格", "电路图"):
+            self.assertIn(word, body["instructions"])
+        log, = self.logs()
+        self.assertNotIn("几何图", str(log))
+        for record in (row["meta"], log):
+            self.assertEqual(record["model"], "second-model")
+            self.assertEqual(record["prompt_version"], "transcribe-figures-v2")
+            self.assertEqual(record["effort"], "high")
+            self.assertEqual(record["input_tokens"], 100)
+            for field in ("input_usd_per_m", "output_usd_per_m", "cost_usd"):
+                self.assertIsNone(record[field])
+
+    def test_same_model_override_retains_rates_and_legacy_prompt(self):
+        self.send.return_value = response([{"stem": "题", "options": []}])
+        row = core.parse_image(self.image, "a", model_override="fake-model", effort="medium")
+        self.assertNotIn("figures", row["questions"][0])
+        body = json.loads(self.send.call_args.args[0].data)
+        self.assertEqual(body["instructions"], core.INSTRUCTIONS)
+        self.assertEqual(body["reasoning"], {"effort": "medium"})
+        for record in (row["meta"], *self.logs()):
+            self.assertEqual(record["prompt_version"], "transcribe-v1")
+            self.assertEqual(record["effort"], "medium")
+            self.assertEqual((record["input_usd_per_m"], record["output_usd_per_m"]), (2, 5))
+            self.assertAlmostEqual(record["cost_usd"], 0.00035)
+
+    def test_invalid_figures_warn_without_losing_text_or_valid_crops(self):
+        valid = {"bbox": [10, 20, 300, 400], "caption": "表格"}
+        bad_boxes = [None, [0, 1], [0, 0, 1, 2, 3], [False, 0, 1, 1], [0, 0, "1", 1],
+                     [0, 0, 1, float("nan")], [-1, 0, 100, 100], [0, 0, 1001, 100],
+                     [1, 2, 1, 3], [0, 10, 1, 5]]
+        bad_figures = [None, {}, {**valid, "caption": " "}, {"bbox": valid["bbox"]},
+                       *({**valid, "bbox": box} for box in bad_boxes)]
+        for fields in ({}, {"figures": None}, {"figures": {}},
+                       *({"figures": [bad, valid]} for bad in bad_figures)):
+            with self.subTest(fields=fields):
+                self.send.return_value = response([{"stem": "$O_a$", "options": ["甲"], **fields}])
+                row = core.parse_image(self.image, "a", with_figures=True)
+                validate_result(row)
+                self.assertEqual(row["status"], "review")
+                self.assertIn("配图", row["notice"])
+                question, = row["questions"]
+                self.assertEqual(question["stem"], "$O_{a}$")
+                self.assertEqual(question["options"], ["甲"])
+                self.assertEqual(question["figures"], [valid] if fields.get("figures") else [])
+        self.assertTrue(all(log["status"] == "review" for log in self.logs()))
+
+    def test_figures_opt_in_review_and_rejection(self):
+        question = {"stem": "题", "options": [], "figures": []}
+        self.send.side_effect = [response([question]), response([question], review=True),
+                                 response([]), response([question])]
+        for status in ("ok", "review", "rejected"):
+            row = core.parse_image(self.image, "a", with_figures=True)
+            self.assertEqual(row["status"], status)
+            if status == "review":
+                self.assertIn("配图", row["notice"])
+        legacy = core.parse_image(self.image, "a")
+        self.assertEqual(legacy["meta"]["error_type"], "invalid_response")
+        self.assertEqual(legacy["meta"]["effort"], "high")
 
     def test_order_review_usage_and_private_logs(self):
         self.send.return_value = response([
@@ -262,6 +389,24 @@ class ParserTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             core.parse_image(self.image, "a", "unknown")
         self.send.assert_called_once()
+
+    def test_cli_effort_default_and_explicit_low(self):
+        (self.root / "a.png").write_bytes(self.image)
+        output = self.root / "out.jsonl"
+        args = ["--images", str(self.root), "--output", str(output)]
+        with contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
+            infer.main(args + ["--effort", "ultra"])
+        self.assertFalse(output.exists())
+        self.send.assert_not_called()
+        self.env["VLM_MODEL"] = "gpt-6.3-astra"
+        for flags, expected in (([], "ultra"), (["--effort", "low"], "low")):
+            self.send.return_value = response([])
+            self.assertEqual(infer.main(args + flags), 0)
+            body = json.loads(self.send.call_args.args[0].data)
+            self.assertEqual(body["reasoning"], {"effort": expected})
+            self.assertEqual(json.loads(output.read_text())["meta"]["effort"], expected)
+            self.assertEqual(self.logs()[-1]["effort"], expected)
+            output.unlink()
 
     def test_cli_raw_tex_and_interval(self):
         for name in ("a.png", "b.png"):

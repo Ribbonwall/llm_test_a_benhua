@@ -71,6 +71,7 @@ class JudgeTests(unittest.TestCase):
         for call in self.send.call_args_list:
             body = json.loads(call.args[0].data)
             self.assertEqual(body["instructions"], judge.INSTRUCTIONS)
+            self.assertEqual(body["reasoning"], {"effort": "high"})
             self.assertFalse(body["store"])
             user, = body["input"]
             text, image = user["content"]
@@ -85,6 +86,24 @@ class JudgeTests(unittest.TestCase):
             self.assertNotIn(token, str(logs))
         self.assertFalse(core.log_path().exists())
         self.assertEqual(self.log.stat().st_mode & 0o077, 0)
+
+    def test_judge_effort_default_override_and_validation(self):
+        self.write(self.sample("one"))
+        with contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
+            judge.main(self.args + ["--effort", "ultra"])
+        self.send.assert_not_called()
+        self.assertFalse(self.output.exists())
+        self.assertFalse(self.log.exists())
+        os.environ["VLM_MODEL"] = "gpt-6.2-sol"
+        for flags, expected in (([], "ultra"), (["--effort", "low"], "low")):
+            self.send.return_value = response(100)
+            self.assertEqual(judge.main(self.args + flags), 0)
+            body = json.loads(self.send.call_args.args[0].data)
+            self.assertEqual(body["reasoning"], {"effort": expected})
+            row, = self.results()
+            self.assertEqual(row["effort"], expected)
+            self.assertEqual(json.loads(self.log.read_text().splitlines()[-1])["effort"], expected)
+            self.output.unlink()
 
     def test_log_failure_signaled_without_writing_through_link(self):
         self.write(self.sample("one"))

@@ -2,7 +2,82 @@ const $ = selector => document.querySelector(selector);
 const form = $('#parse'), file = $('#file'), submit = $('#submit');
 const photo = $('#photo'), viewport = $('#viewport'), cards = $('#cards');
 const dialog = $('dialog'), jsonCode = $('dialog code'), statusLine = $('#status');
-let upload = null, busy = false, zoom = 1;
+const model = $('#model'), effort = $('#effort');
+const effortLabels = {low: '低 · Low', medium: '中 · Medium', high: '高 · High', xhigh: '超高 · XHigh', ultra: '极高 · Ultra'};
+let efforts = {}, defaultModel = '', upload = null, busy = false, zoom = 1;
+
+function node(tag, className, text) {
+  const element = document.createElement(tag);
+  if (className) element.className = className;
+  if (text != null) element.textContent = text;
+  return element;
+}
+
+function actionButton(className, text, onClick) {
+  const element = node('button', className, text);
+  element.type = 'button';
+  element.onclick = onClick;
+  return element;
+}
+
+function completionSettings() {
+  if (model.value === 'paddle-cpu') return {model: defaultModel, effort: efforts[defaultModel]?.at(-1)};
+  return {model: model.value, effort: effort.value};
+}
+
+function updateControls() {
+  const cpu = model.value === 'paddle-cpu';
+  submit.disabled = busy || !upload || !model.value;
+  model.disabled = busy || !model.value;
+  effort.disabled = $('fieldset').disabled = busy || cpu || !model.value;
+  const settings = completionSettings();
+  for (const label of document.querySelectorAll('.completion-settings')) {
+    label.textContent = settings.model ? `联网补全 · ${settings.model} / ${settings.effort} · 另计费` : '补全模型暂不可用';
+  }
+  for (const action of document.querySelectorAll('#cards button')) {
+    action.disabled = busy || (action.classList.contains('enrich') && !settings.model);
+  }
+}
+
+function resetEffort() {
+  const cpu = model.value === 'paddle-cpu';
+  const levels = cpu ? ['low'] : efforts[model.value] || [];
+  effort.replaceChildren();
+  for (const level of levels) {
+    const option = node('option', '', cpu ? '不适用' : effortLabels[level] || level);
+    option.value = level;
+    effort.append(option);
+  }
+  effort.value = levels.at(-1) || '';
+  updateControls();
+}
+model.onchange = resetEffort;
+effort.onchange = updateControls;
+
+async function methods() {
+  try {
+    const response = await fetch('/api/methods');
+    if (!response.ok) throw new Error();
+    const data = await response.json();
+    efforts = data.efforts || {};
+    const names = data.models.filter(name => efforts[name]?.length);
+    if (data.cpu) names.push('paddle-cpu');
+    if (!names.length) throw new Error();
+    defaultModel = efforts[data.default_model]?.length ? data.default_model : '';
+    model.replaceChildren();
+    for (const name of names) {
+      const option = node('option', '', name === 'paddle-cpu' ? 'PaddleOCR · CPU' : name);
+      option.value = name;
+      model.append(option);
+    }
+    model.value = names.includes(defaultModel) ? defaultModel : names[0];
+  } catch {
+    const option = node('option', '', '读取失败，请刷新');
+    option.value = '';
+    model.replaceChildren(option);
+  }
+  resetEffort();
+}
 
 function fit(scale) {
   zoom = scale;
@@ -20,8 +95,8 @@ $('#fit').onclick = () => fit(1);
 
 function lock(value) {
   busy = value;
-  submit.disabled = busy || !upload;
-  file.disabled = $('#change').disabled = $('fieldset').disabled = busy;
+  updateControls();
+  file.disabled = $('#change').disabled = busy;
   for (const button of $('#samples').children) button.disabled = busy;
 }
 
@@ -194,19 +269,254 @@ function renderQuestionText(target, text) {
   }
 }
 
-function render(row, replay) {
+function syncJson(row) {
+  jsonCode.textContent = JSON.stringify(row, null, 2);
+}
+
+const selection = $('#selection'), promptBar = $('#cropPrompt');
+let crop = null, drag = null;
+
+function startCrop(title, action, save) {
+  if (busy) return;
+  lock(true);
+  crop = {action, save};
+  $('#cropHint').textContent = `${title} · 在原图上拖动框选配图，可先放大`;
+  promptBar.hidden = false;
+  photo.className = 'drawing';
+  $('#cancelCrop').focus({preventScroll: true});
+  $('#original').scrollIntoView({block: 'nearest'});
+}
+
+function cancelDrag() {
+  drag = null;
+  selection.hidden = true;
+}
+
+function finishCrop() {
+  if (!crop) return;
+  cancelDrag();
+  promptBar.hidden = true;
+  photo.className = '';
+  lock(false);
+  crop.action.focus();
+  crop = null;
+}
+$('#cancelCrop').onclick = finishCrop;
+document.onkeydown = event => { if (event.key === 'Escape' && !dialog.open) finishCrop(); };
+
+function point(event) {
+  // Measure the rendered image, not its scroll container, at the current zoom.
+  const rect = photo.getBoundingClientRect();
+  const unit = f => Math.round(Math.max(0, Math.min(1, f)) * 1000);
+  return [unit((event.clientX - rect.left) / rect.width), unit((event.clientY - rect.top) / rect.height)];
+}
+
+photo.onpointerdown = event => {
+  if (!crop || drag || event.button !== 0) return;
+  event.preventDefault();
+  photo.setPointerCapture(event.pointerId);
+  drag = {id: event.pointerId, start: point(event)};
+};
+photo.onpointermove = event => {
+  if (!drag || drag.id !== event.pointerId) return;
+  const [x, y] = point(event), [a, b] = drag.start;
+  const x1 = Math.min(x, a), y1 = Math.min(y, b), w = Math.abs(x - a), h = Math.abs(y - b);
+  drag.bbox = [x1, y1, x1 + w, y1 + h];
+  Object.assign(selection.style, {left: `${x1 / 10}%`, top: `${y1 / 10}%`, width: `${w / 10}%`, height: `${h / 10}%`});
+  selection.hidden = false;
+};
+photo.onpointerup = event => {
+  if (!drag || drag.id !== event.pointerId) return;
+  photo.onpointermove(event);
+  const [x1, y1, x2, y2] = drag.bbox;
+  if (x2 - x1 < 3 || y2 - y1 < 3) {
+    $('#cropHint').textContent = '选区过小，请重新拖动框选';
+    cancelDrag();
+    return;
+  }
+  crop.save(drag.bbox);
+  finishCrop();
+};
+photo.onlostpointercapture = photo.onpointercancel = event => {
+  if (drag?.id === event.pointerId) cancelDrag();
+};
+
+function cropCanvas(bbox, label) {
+  if (!Array.isArray(bbox) || bbox.length !== 4 || !bbox.every(n => Number.isFinite(n) && n >= 0 && n <= 1000)) return null;
+  const [x1, y1, x2, y2] = bbox;
+  if (x1 >= x2 || y1 >= y2) return null;
+  const w = photo.naturalWidth, h = photo.naturalHeight;
+  const left = Math.floor(x1 * w / 1000), top = Math.floor(y1 * h / 1000);
+  const canvas = node('canvas');
+  canvas.width = Math.ceil(x2 * w / 1000) - left;
+  canvas.height = Math.ceil(y2 * h / 1000) - top;
+  canvas.setAttribute('role', 'img');
+  canvas.setAttribute('aria-label', label);
+  const ctx = canvas.getContext('2d');
+  if (!ctx) return null;
+  ctx.drawImage(photo, left, top, canvas.width, canvas.height, 0, 0, canvas.width, canvas.height);
+  return canvas;
+}
+
+function downloadFigure(canvas, name) {
+  canvas.toBlob(blob => {
+    if (!blob) return;
+    const link = node('a');
+    link.href = URL.createObjectURL(blob);
+    link.download = name;
+    link.click();
+    setTimeout(() => URL.revokeObjectURL(link.href), 30000);
+  }, 'image/png');
+}
+
+function figurePanel(question, row, title, onEdit) {
+  const panel = node('section', 'figures');
+  panel.setAttribute('aria-label', `${title}配图`);
+  const action = actionButton('crop', '框选配图', () => startCrop(title, action, bbox => {
+    (question.figures ??= []).push({bbox, caption: ''});
+    changed();
+    panel.scrollLeft = panel.scrollWidth;
+  }));
+  function changed() {
+    draw();
+    onEdit();
+    syncJson(row);
+  }
+  function draw() {
+    panel.replaceChildren();
+    if (!question.figures?.length) panel.append(node('p', '', '暂无配图 · 可从原图框选'));
+    for (const [i, figure] of (question.figures || []).entries()) {
+      const item = node('figure');
+      const label = figure.caption || `配图 ${i + 1}`;
+      const canvas = cropCanvas(figure.bbox, label);
+      const info = node('figcaption', '', label);
+      if (canvas) info.append(actionButton('download', '下载 PNG', () => downloadFigure(canvas, `${title}-配图${i + 1}.png`)));
+      info.append(actionButton('remove', '删除', () => {
+        if (busy) return;
+        question.figures.splice(i, 1);
+        changed();
+        action.focus();
+      }));
+      item.append(canvas || '选区无效，请重新框选', info);
+      panel.append(item);
+    }
+  }
+  draw();
+  return {panel, action};
+}
+
+function base64(image) {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => resolve(reader.result.split(',')[1]);
+    reader.onerror = reject;
+    reader.readAsDataURL(image);
+  });
+}
+
+function billing(meta = {}) {
+  const cost = meta.cost_usd == null ? '—' : `$${meta.cost_usd}`;
+  return node('p', 'billing', [
+    `补全费用 ${cost}`, `${meta.model || '—'} / ${meta.effort || '—'}`, `${meta.elapsed_ms ?? '—'} ms`,
+    `Token 输入 / 输出 ${meta.input_tokens ?? '—'} / ${meta.output_tokens ?? '—'}`, `追踪号 ${meta.trace_id || '—'}`,
+  ].join(' · '));
+}
+
+function generated(result) {
+  const block = node('section', 'generated');
+  block.append(node('h4', '', result.status === 'review' ? 'AI 生成 · 需要复核' : 'AI 生成 · 请核对'));
+  if (result.notice) block.append(node('p', 'notice', result.notice));
+  const tags = [result.subject, result.question_type].filter(Boolean);
+  if (tags.length) block.append(node('p', 'tags', tags.join(' · ')));
+  for (const [label, text] of [['答案', result.answer], ['解析', result.explanation]]) {
+    const content = node('div', 'solution');
+    const failed = renderQuestionText(content, text || '—');
+    block.append(node('h5', '', failed ? `${label} · 部分内容按原文显示` : label), content);
+  }
+  block.append(node('p', '', `考点：${result.knowledge_points?.join('、') || '—'}`),
+    node('p', '', `难度：${result.difficulty ?? '—'} · ${result.difficulty_reason || '暂无理由'}`), billing(result.meta));
+  return block;
+}
+
+function completionPanel(question, row, title, replay, image) {
+  const panel = node('section', 'completion'), message = node('div', 'feedback');
+  const output = node('div');
+  const warning = node('p', 'notice');
+  message.setAttribute('role', 'status');
+  panel.append(message, warning, output);
+  function replaceOutput(...blocks) {
+    for (const formula of output.querySelectorAll('.formula')) formulaWidths.unobserve(formula);
+    output.replaceChildren(...blocks);
+  }
+  function figuresChanged() {
+    if (!question.enrichment) return;
+    delete question.enrichment;
+    replaceOutput();
+    message.textContent = '';
+    warning.textContent = '配图已更改，原补全结果已清除，请重新补全。';
+    action.textContent = '补答案与解析';
+  }
+  if (question.enrichment) output.append(generated(question.enrichment));
+  const action = actionButton('enrich', question.enrichment ? '重新补全' : '补答案与解析', async () => {
+    const settings = completionSettings();
+    if (busy || !settings.model) return;
+    const source = replay ? '离线回放将额外联网' : '将联网';
+    if (!window.confirm(`${title} · ${settings.model} / ${settings.effort}\n${source}发送整张原图和本题内容，单独计费。确认补全答案与解析？`)) return;
+    lock(true);
+    action.textContent = '补全中…';
+    message.textContent = `${title} · 正在生成答案与解析…`;
+    try {
+      const {question_id, order, stem, options, figures = []} = question;
+      const response = await fetch('/api/enrich', {
+        method: 'POST', headers: {'Content-Type': 'application/json'},
+        body: JSON.stringify({image: await base64(image), image_sha256: row.meta.image_sha256,
+          question: {question_id, order, stem, options, figures}, ...settings}),
+      });
+      const result = await response.json();
+      if (!response.ok || !['ok', 'review'].includes(result.status)) {
+        message.textContent = result.notice || '补全失败，请重试。';
+        if (result.meta) message.append(billing(result.meta));
+        action.textContent = '重试补全';
+        return;
+      }
+      const block = generated(result);
+      replaceOutput(block);
+      question.enrichment = result;
+      syncJson(row);
+      message.textContent = warning.textContent = '';
+      action.textContent = '重新补全';
+      block.scrollIntoView({block: 'nearest'});
+    } catch {
+      message.textContent = question.enrichment ? '补全失败，已保留原结果。请检查服务后重试。' : '补全失败，请检查服务后重试。';
+      action.textContent = '重试补全';
+    } finally {
+      lock(false);
+      if (message.textContent) message.scrollIntoView({block: 'nearest'});
+    }
+  });
+  return {panel, action, figuresChanged};
+}
+
+function render(row, replay, image = upload) {
   const {status, questions, meta = {}} = row;
   const labels = {ok: '识别完成', review: '需要复核', rejected: '已拒识', error: '识别异常'};
   const source = replay ? '离线回放' : '实时识别';
-  const profile = {full: '完整', small: '精简'}[meta.profile];
+  const profile = meta.model === 'paddle-cpu' ? null : {full: '完整', small: '精简'}[meta.profile];
   let previewFailed = false;
   for (const [i, question] of questions.entries()) {
+    if (replay && row.id) {
+      question.question_id ??= `${row.id}#${i + 1}`;
+      question.order ??= i + 1;
+    }
     const card = document.createElement('article');
-    const heading = document.createElement('h3');
-    heading.textContent = `第 ${i + 1} 题`;
-    const stem = document.createElement('div');
+    const heading = node('div', 'question-head');
+    const title = `第 ${i + 1} 题`;
+    const completion = completionPanel(question, row, title, replay, image);
+    const figures = figurePanel(question, row, title, completion.figuresChanged);
+    heading.append(node('h3', '', title), figures.action, completion.action);
+    const stem = node('div', 'stem');
     if (renderQuestionText(stem, question.stem)) previewFailed = true;
-    card.append(heading, stem);
+    card.append(heading, node('p', 'completion-settings'), figures.panel, stem);
     if (question.options.length) {
       const options = document.createElement('ol');
       options.type = 'A';
@@ -217,6 +527,7 @@ function render(row, replay) {
       }
       card.append(options);
     }
+    card.append(completion.panel);
     cards.append(card);
   }
   $('#blank').hidden = questions.length > 0;
@@ -228,12 +539,14 @@ function render(row, replay) {
   $('#action').textContent = !replay && status === 'error' ? '重试识别' : replay ? '开始识别' : '重新识别';
   const message = status === 'ok' ? `共 ${questions.length} 题` : row.notice;
   const warning = previewFailed ? '部分内容无法预览，已显示原文。' : '';
-  note([source, profile, labels[status], message, warning].filter(Boolean).join(' · '), status);
+  const reasoning = meta.effort ? `思考强度 ${meta.effort}` : '';
+  note([source, meta.model, profile, reasoning, labels[status], message, warning].filter(Boolean).join(' · '), status);
   if (meta.elapsed_ms != null) $('#elapsed').textContent = `${(meta.elapsed_ms / 1000).toFixed(2)} s`;
   if (meta.cost_usd != null) $('#cost').textContent = `$${meta.cost_usd.toLocaleString('en-US', {maximumSignificantDigits: 5})}`;
   $('#tokens').textContent = `${meta.input_tokens ?? '—'} / ${meta.output_tokens ?? '—'}`;
   $('#trace').textContent = meta.trace_id ?? '—';
-  jsonCode.textContent = JSON.stringify(row, null, 2);
+  syncJson(row);
+  updateControls();
   $('#json').disabled = false;
 }
 
@@ -241,7 +554,7 @@ async function select(image, id = null) {
   if (busy) return;
   lock(true);
   upload = null;
-  reset('等待录入', '识别后，在这里逐题核对题干和选项。');
+  reset('等待录入', '识别后可核对题干、框选配图，按题补答案与解析。');
   $('#action').textContent = '开始识别';
   for (const button of $('#samples').children) button.setAttribute('aria-pressed', button.textContent === id);
   if (photo.src) URL.revokeObjectURL(photo.src);
@@ -267,10 +580,10 @@ async function select(image, id = null) {
     $('#drop').hidden = true;
     viewport.hidden = $('#tools').hidden = $('#change').hidden = false;
     fit(1);
-    if (id) render(row, true);
+    if (id) render(row, true, image);
     else {
       upload = image;
-      reset('题图已就绪', '选择识别模式，点击「开始识别」将题图发送至模型服务。');
+      reset('题图已就绪', '选择识别方法，再点击「开始识别」。非 CPU 方法将联网发送原图。');
       note('已选择图片 · 待识别');
     }
   } catch {
@@ -280,17 +593,28 @@ async function select(image, id = null) {
     lock(false);
     if (id) $('#samples [aria-pressed=true]').focus();
     else (upload ? submit : file).focus();
+    showMobileResult();
+  }
+}
+
+function showMobileResult() {
+  if (!cards.hidden && window.matchMedia('(max-width: 800px)').matches) {
+    $('#result').scrollIntoView({block: 'start'});
   }
 }
 
 form.onsubmit = async event => {
   event.preventDefault();
-  if (!upload || busy) return;
+  if (!upload || busy || !model.value) return;
   lock(true);
   reset('正在识别…', '请稍候，正在整理题干和选项。');
   $('progress').hidden = false;
   try {
-    const response = await fetch(`/api/parse?profile=${form.elements.profile.value}`, {method: 'POST', body: upload});
+    const query = new URLSearchParams({
+      profile: form.elements.profile.value, model: model.value,
+      effort: model.value === 'paddle-cpu' ? 'low' : effort.value,
+    });
+    const response = await fetch(`/api/parse?${query}`, {method: 'POST', body: upload});
     if (!response.ok) throw new Error();
     render(await response.json(), false);
   } catch {
@@ -301,6 +625,7 @@ form.onsubmit = async event => {
     $('progress').hidden = true;
     lock(false);
     if (document.activeElement === document.body) submit.focus();
+    showMobileResult();
   }
 };
 
@@ -337,13 +662,12 @@ async function samples() {
   const response = await fetch('/api/replays');
   const ids = await response.json();
   for (const id of ids) {
-    const button = document.createElement('button');
-    button.type = 'button';
-    button.textContent = id;
+    const button = actionButton('', id, () => select(null, id));
+    button.disabled = busy;
     button.setAttribute('aria-pressed', 'false');
-    button.onclick = () => select(null, id);
     $('#samples').append(button);
   }
   $('.replays').hidden = !ids.length;
 }
+methods();
 samples().catch(() => { $('.replays').hidden = true; });

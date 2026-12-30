@@ -128,11 +128,8 @@ def _evaluate(sample: dict, image: Path | None, attempt: dict, deadline: float) 
     except Exception:
         return {"status": "error", "error_type": "invalid_image"}
     try:
-        request = core._request(attempt["judge_model"], png)
-        payload = json.loads(request.data)
-        payload["instructions"] = INSTRUCTIONS
-        payload["input"][0]["content"][0]["text"] = sample["prediction"]
-        request.data = json.dumps(payload).encode()
+        request = core._request(attempt["judge_model"], png, effort=attempt["effort"],
+                                instructions=INSTRUCTIONS, input_text=sample["prediction"])
     except Exception:
         return {"status": "error", "error_type": "configuration"}
     try:
@@ -151,10 +148,10 @@ def _evaluate(sample: dict, image: Path | None, attempt: dict, deadline: float) 
     return {"status": "error", "error_type": error}
 
 
-def _judge(sample: dict, image: Path | None, log: Path) -> dict:
+def _judge(sample: dict, image: Path | None, log: Path, *, model: str, effort: str) -> dict:
     start = time.monotonic()
     prediction = sample["prediction"]
-    attempt = dict(judge_trace_id=uuid.uuid4().hex, judge_model=os.getenv("VLM_MODEL", "").strip(),
+    attempt = dict(judge_trace_id=uuid.uuid4().hex, judge_model=model, effort=effort,
                    prompt_version=PROMPT_VERSION, image_sha256=sample["image_sha256"],
                    prediction_sha256=hashlib.sha256(prediction.encode()).hexdigest(),
                    input_tokens=None, output_tokens=None, http_status=None)
@@ -171,6 +168,10 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--pred", type=Path, required=True)
     parser.add_argument("--output", type=Path, required=True, help="新建 JSONL，不覆盖已有文件")
     parser.add_argument("--ids", nargs="+")
+    model = os.getenv("VLM_MODEL", "").strip()
+    efforts = core.efforts_for(model)
+    parser.add_argument("--effort", choices=efforts, default=efforts[-1],
+                        help="推理强度（默认使用当前模型支持的最高档）")
     args = parser.parse_args(argv)
     log = core.log_path().with_name("judge_attempts.jsonl")
     try:
@@ -190,7 +191,7 @@ def main(argv: list[str] | None = None) -> int:
         errors = False
         with args.output.open("x", encoding="utf-8") as output:
             for sample in samples:
-                row = _judge(sample, images.get(sample["id"]), log)
+                row = _judge(sample, images.get(sample["id"]), log, model=model, effort=args.effort)
                 output.write(json.dumps(row, ensure_ascii=False, allow_nan=False) + "\n")
                 output.flush()
                 errors |= row["status"] == "error" or row["log_written"] is False

@@ -5,15 +5,24 @@
 ## 定位与复核
 
 - `id` 是样本 ID。阅读顺序从 1 开始，例：`id="page7"` 的第二题是 `questions[1]`，`order=2`、`question_id="page7#2"`。这是图内的次序标识，不是跨版本语义 ID；分题变化时同一编号可能指向不同内容。
-- 跨行题干仍放在一个 `stem` 字符串中，换行写作 `\n`。公式用 `$TeX$` 原位保留在题干或选项中。配图目前只通过 `meta.image_sha256` 关联原图，不单独输出配图、坐标、题型或答案。
+- 跨行题干仍放在一个 `stem` 字符串中，换行写作 `\n`。公式用 `$TeX$` 原位保留在题干或选项中。`meta.image_sha256` 关联整张原图。CLI 只转录，不补答案。
 - `options` 按原顺序存正文字符串，`option_labels` 同下标对应，按 A…Z、AA、AB… 派生，仅用于显示和关联，不代表原始标号。无选项时二者都是 `[]`。
 - `ok`（完成）、`review`（需复核）都有题；`rejected`（非题或严重残缺）和 `error`（处理失败）都为零题。`notice` 给出提示。仅 `error` 时 `meta.error_type` 为非空错误类型，其他情况为 `null`。预检失败可能尚未配置模型，此时 `model` 可为 `""`。`cost_usd: null` 表示费用未知。
 
 Judge 建议独立存旁表，不回写预测。用 `meta.trace_id` + `meta.image_sha256` + `question_id` + 字段路径（如 `options[1]`）+ 预测摘要（如规范序列化 `questions` 后的 SHA-256）关联，区分复用追踪号和原图的离线消融。
 
+## Web 逐题扩展（选填）
+
+`questions[i]` 可附加以下字段，均不参与题数或有效性计算。`schema_version` 指输出协议版本，不是[提示词版本](../PROMPTS.md)。
+
+- `figures`：配图数组，无图可为 `[]`。例如 `[{"bbox":[100,200,450,600],"caption":"几何图"}]`。`bbox` 是 `[左,上,右,下]`，以整页左上角为原点，宽、高分别归一化至 0–1000，满足 `0 ≤ 左 < 右 ≤ 1000`、`0 ≤ 上 < 下 ≤ 1000`。`caption` 为简短图类，手工框选时为空字符串。JSON 保存坐标，不嵌入裁片；可在页面框选、删除和下载 PNG。
+- `enrichment`：独立的 AI 补全结果，含 `status`、`notice`、`answer`、`explanation`、`subject`、`question_type`、`knowledge_points`（数组）、`difficulty`、`difficulty_reason` 和 `meta`。`meta.source` 为 `ai_generated`，追踪号、耗时和费用与转录分开。`ok` 是参考解答，`review` 时答案和解析留空；补全失败不替换原结果，也不改变页面转录状态。
+
+补全需确认联网发送整页图和本题内容，另行计费。增删配图会清除该题已有的 AI 补全结果，并从 JSON 中移除该题的 `enrichment`。`enrichment.meta.question_sha256` 对应生成时的[单题输入](../enrich.py)，不是整页图片摘要。
+
 ## 校验
 
-[JSON Schema 2020-12](result.schema.json) 描述单行结构。精确题数、顺序、ID 拼接和标签对应关系由标准库函数 `validate_result` 一并校验，失败抛出 `ValueError`。在仓库根目录执行：
+[JSON Schema 2020-12](result.schema.json) 描述单行基础结构。下列校验针对 v1 核心字段，不验证 Web 扩展内容。精确题数、顺序、ID 拼接和标签对应关系由标准库函数 `validate_result` 一并校验，失败抛出 `ValueError`。在仓库根目录执行：
 
 ```sh
 python -c 'import json, sys

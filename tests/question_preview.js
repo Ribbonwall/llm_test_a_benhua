@@ -15,6 +15,12 @@ class Element {
       this.children.push(node);
     }
   }
+  replaceChildren(...nodes) { this.children = []; this.append(...nodes); }
+  querySelectorAll() { return []; }
+  scrollIntoView() {}
+  focus() {}
+  setPointerCapture() {}
+  getContext() { return {drawImage: (...args) => { this.drawn = args; }}; }
   appendChild(node) { this.append(node); }
   setAttribute(name, value) { this[name] = value; }
   set textContent(text) { this.children = [text]; }
@@ -32,9 +38,16 @@ function select(selector) {
 }
 const context = {
   MathMLElement: class {},
-  ResizeObserver: class { observe() {} },
+  URLSearchParams,
+  fetch: async path => ({ok: true, json: async () => path === '/api/methods' ?
+    {models: ['glm', 'gpt'], default_model: 'gpt', cpu: true,
+      efforts: {glm: ['low', 'medium', 'high'], gpt: ['low', 'medium', 'high', 'xhigh', 'ultra']}} : []}),
+  FileReader: class {
+    readAsDataURL(image) { this.result = 'data:image/png;base64,' + image; this.onload(); }
+  },
+  ResizeObserver: class { observe() {} disconnect() {} },
   document: {
-    compatMode: 'CSS1Compat', querySelector: select, createElement: tag => new Element(tag),
+    querySelectorAll: () => [], compatMode: 'CSS1Compat', querySelector: select, createElement: tag => new Element(tag),
     createTextNode: text => text, createElementNS: (ns, tag) => new Element(tag),
   },
 };
@@ -55,11 +68,12 @@ const row = {status: 'ok', questions: [{
 const json = JSON.stringify(row, null, 2);
 context.render(row, true);
 const card = select('#cards').all('article')[0];
+const stem = card.children.find(n => n.className === 'stem');
 for (const tag of ['h4', 'strong', 'em', 'br', 'blockquote', 'ul', 'msqrt']) {
-  assert.equal(card.children[1].all(tag).length, 1, tag);
+  assert.equal(stem.all(tag).length, 1, tag);
 }
 assert.equal(card.all('ol')[0].start, 3);
-const options = card.children[2];
+const options = card.children.find(n => n.tag === 'ol');
 assert.equal(options.type, 'A');
 assert.equal(options.children[0].all('strong')[0].textContent, '一');
 assert.equal(options.children[0].all('msub').length, 2);
@@ -103,7 +117,118 @@ const tex = String.raw`\{x_1, x_2\} \quad \$`;
 assert.equal(preview(`**$${tex}$**`).all('annotation')[0].textContent, tex);
 const invalid = String.raw`$\unknown$ $$\href{https://example.org}{x}$$`;
 assert.equal(preview(invalid, true).textContent, invalid);
-context.katex = undefined;
-assert.equal(preview('保持 $x$', true).textContent, '保持 $x$');
-vm.runInNewContext('markdown.parse = () => { throw new Error() }', context);
-assert.equal(preview('**保留** <b>', true).textContent, '**保留** <b>');
+async function workflow() {
+  await context.methods();
+  const model = select('#model'), effort = select('#effort');
+  assert.equal(model.value, 'gpt');
+  assert.equal(model.children.at(-1).value, 'paddle-cpu');
+  assert.deepEqual(effort.children.map(option => option.value), ['low', 'medium', 'high', 'xhigh', 'ultra']);
+  assert.equal(effort.value, 'ultra');
+  assert.equal(context.completionSettings().effort, 'ultra');
+  effort.value = 'high';
+  effort.onchange();
+  assert.equal(context.completionSettings().effort, 'high');
+  model.value = 'paddle-cpu';
+  model.onchange();
+  assert.equal(effort.value, 'low');
+  assert.ok(effort.disabled && select('fieldset').disabled);
+  const photo = select('#photo');
+  photo.naturalWidth = 800;
+  photo.naturalHeight = 600;
+  photo.getBoundingClientRect = () => ({left: -100, top: 40, width: 400, height: 300});
+  context.reset('', '');
+  const first = {question_id: 'existing', order: 1, stem: '题一', options: []};
+  const question = {stem: '求值', options: []};
+  const replay = {id: 'old', status: 'ok', questions: [first, question], meta: {image_sha256: 'digest'}};
+  context.render(replay, true, 'original');
+  assert.doesNotMatch(select('#status').textContent, /思考强度|ultra|low/);
+  assert.equal(first.question_id, 'existing');
+  const article = select('#cards').all('article')[1];
+  const action = name => article.all('button').find(n => n.className === name).onclick();
+  action('crop');
+  select('#cancelCrop').onclick();
+  assert.ok(select('#cropPrompt').hidden);
+  action('crop');
+  photo.onpointerdown({button: 0, preventDefault() {}, pointerId: 1, clientX: 200, clientY: 190});
+  photo.onpointerup({pointerId: 1, clientX: 0, clientY: 70});
+  assert.deepEqual(Array.from(question.figures[0].bbox), [250, 100, 750, 500]);
+  assert.deepEqual(article.all('canvas')[0].drawn.slice(1), [200, 60, 400, 240, 0, 0, 400, 240]);
+  const calls = [];
+  const answer = {status: 'review', answer: '**答**', explanation: '$x$', knowledge_points: ['代数'], meta: {cost_usd: 0.1}};
+  context.fetch = async (path, init) => {
+    calls.push([path, init]);
+    if (path.startsWith('/api/parse?')) {
+      return {ok: true, json: async () => ({status: 'ok', questions: [], meta: {effort: 'medium'}})};
+    }
+    if (calls.length === 4) throw new Error('offline');
+    return {ok: true, json: async () => calls.length !== 2 ? answer : {status: 'error', notice: '失败'}};
+  };
+  context.confirm = () => false;
+  await action('enrich');
+  assert.equal(calls.length, 0);
+  context.confirm = text => text.includes('额外联网');
+  await Promise.all([action('enrich'), action('enrich')]);
+  assert.equal(calls.length, 1);
+  assert.equal(calls[0][0], '/api/enrich');
+  assert.deepEqual(JSON.parse(calls[0][1].body), {image: 'original', image_sha256: 'digest', model: 'gpt', effort: 'ultra',
+    question: {question_id: 'old#2', order: 2, stem: '求值', options: [], figures: [{bbox: [250, 100, 750, 500], caption: ''}]}});
+  assert.equal(article.all('math').length, 1);
+  assert.match(article.textContent, /补全费用 \$0.1/);
+  await action('enrich');
+  assert.equal(question.enrichment, answer);
+  assert.match(article.textContent, /重试补全/);
+  action('remove');
+  assert.equal(article.all('canvas').length, 0);
+  function assertCleared() {
+    assert.ok(!('enrichment' in question));
+    assert.equal(select('dialog code').textContent, JSON.stringify(replay, null, 2));
+    assert.equal(article.all('math').length, 0);
+    assert.doesNotMatch(article.textContent, /AI 生成|补全费用|失败|重试补全/);
+    assert.match(article.textContent, /配图已更改.*请重新补全/);
+    assert.match(article.textContent, /补答案与解析/);
+  }
+  assertCleared();
+  await action('enrich');
+  assert.equal(question.enrichment, answer);
+  assert.doesNotMatch(article.textContent, /配图已更改/);
+  action('crop');
+  photo.onpointerdown({button: 0, preventDefault() {}, pointerId: 2, clientX: 200, clientY: 190});
+  photo.onpointerup({pointerId: 2, clientX: 0, clientY: 70});
+  assert.equal(question.figures.length, 1);
+  assertCleared();
+  model.value = 'glm';
+  model.onchange();
+  assert.equal(effort.disabled, false);
+  assert.deepEqual(effort.children.map(option => option.value), ['low', 'medium', 'high']);
+  assert.equal(effort.value, 'high');
+  assert.equal(context.completionSettings().effort, 'high');
+  effort.value = 'low';
+  effort.onchange();
+  await action('enrich');
+  assert.equal(JSON.parse(calls.at(-1)[1].body).effort, 'low');
+  assert.match(article.textContent, /请重新补全/);
+  assert.doesNotMatch(article.textContent, /已保留原结果/);
+  select('#parse').elements = {profile: {value: 'small'}};
+  vm.runInNewContext('upload = "image"', context);
+  await select('#parse').onsubmit({preventDefault() {}});
+  assert.equal(calls.at(-1)[0], '/api/parse?profile=small&model=glm&effort=low');
+  assert.equal(calls.at(-1)[1].body, 'image');
+  assert.equal(select('#cards').children.length, 0);
+  assert.match(select('#status').textContent, /思考强度 medium/);
+  assert.equal(effort.value, 'low');
+  model.value = 'gpt';
+  model.onchange();
+  assert.equal(effort.value, 'ultra');
+  await select('#parse').onsubmit({preventDefault() {}});
+  assert.equal(calls.at(-1)[0], '/api/parse?profile=small&model=gpt&effort=ultra');
+  model.value = 'paddle-cpu';
+  model.onchange();
+  await select('#parse').onsubmit({preventDefault() {}});
+  assert.equal(calls.at(-1)[0], '/api/parse?profile=small&model=paddle-cpu&effort=low');
+}
+workflow().then(() => {
+  context.katex = undefined;
+  assert.equal(preview('保持 $x$', true).textContent, '保持 $x$');
+  vm.runInNewContext('markdown.parse = () => { throw new Error() }', context);
+  assert.equal(preview('**保留** <b>', true).textContent, '**保留** <b>');
+}).catch(error => { console.error(error); process.exitCode = 1; });

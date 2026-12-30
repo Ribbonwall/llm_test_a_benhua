@@ -2,12 +2,13 @@
 
 import argparse
 import json
+import os
 import sys
 import time
 from pathlib import Path
 from threading import TIMEOUT_MAX
 
-from parser_core import PROFILES, log_path, parse_image
+from parser_core import PROFILES, efforts_for, log_path, parse_image
 
 
 SUFFIXES = {".png", ".jpg", ".jpeg", ".webp"}
@@ -18,6 +19,8 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--images", type=Path, required=True, help="图片目录（不递归）")
     parser.add_argument("--output", type=Path, required=True, help="新建 JSONL 路径，不覆盖已有文件")
     parser.add_argument("--profile", choices=PROFILES, default="full")
+    parser.add_argument("--effort", choices=efforts_for(os.getenv("VLM_MODEL", "").strip()),
+                        help="推理强度（默认使用当前模型支持的最高档）")
     parser.add_argument("--raw-tex", action="store_true", help="保留原始 TeX，不规范化上下标")
     parser.add_argument("--interval", type=float, default=0.0, help="两张图片之间的冷却秒数（默认 0）")
     args = parser.parse_args(argv)
@@ -47,7 +50,7 @@ def main(argv: list[str] | None = None) -> int:
                     data = path.read_bytes()
                 except OSError:
                     data = b""  # Emit a failed row even if a file disappears mid-batch.
-                row = parse_image(data, path.stem, args.profile, raw_tex=args.raw_tex)
+                row = parse_image(data, path.stem, args.profile, raw_tex=args.raw_tex, effort=args.effort)
                 output.write(json.dumps(row, ensure_ascii=False, allow_nan=False) + "\n")
                 output.flush()
                 if row["status"] == "error" or not row["meta"]["log_written"]:

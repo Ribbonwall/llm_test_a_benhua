@@ -25,8 +25,16 @@
         题页 <span>录题核对台</span>
       </h1>
       <form id="parse" action="/api/parse" method="post">
+        <div class="setting">
+          <label for="model">识别方法</label>
+          <select id="model" name="model" disabled><option value="">正在读取…</option></select>
+        </div>
+        <div class="setting">
+          <label for="effort">思考强度</label>
+          <select id="effort" name="effort" disabled><option value="">正在读取…</option></select>
+        </div>
         <fieldset>
-          <legend class="sr">识别模式</legend>
+          <legend class="sr">识别分辨率</legend>
           <input class="sr" id="full" name="profile" type="radio" value="full" checked>
           <label for="full">完整 <small>FULL</small></label>
           <input class="sr" id="small" name="profile" type="radio" value="small">
@@ -50,6 +58,10 @@
           <h2><span aria-hidden="true">01</span>题目原图</h2>
           <button id="change" type="button" hidden>更换图片</button>
         </div>
+        <div id="cropPrompt" hidden>
+          <span id="cropHint" role="status"></span>
+          <button type="button" id="cancelCrop">取消框选</button>
+        </div>
         <div class="paper">
           <div class="center" id="drop">
             <svg width="170" height="132" viewBox="0 0 170 132" aria-hidden="true">
@@ -69,7 +81,10 @@
             <label class="primary" for="file"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 16V3m-5 5 5-5 5 5M4 15v5h16v-5"/></svg>选择图片</label>
           </div>
           <div id="viewport" role="region" aria-label="题图预览，可滚动" tabindex="0" hidden>
-            <img id="photo" alt="待核对的题目原图">
+            <div id="sheet">
+              <img id="photo" alt="待核对的题目原图" draggable="false">
+              <div id="selection" hidden></div>
+            </div>
           </div>
         </div>
         <div class="foot" id="tools" hidden>
@@ -94,13 +109,13 @@
             </g>
           </svg>
           <h3 id="title">等待录入</h3>
-          <p id="help">识别后，在这里逐题核对题干和选项。</p>
+          <p id="help">识别后可核对题干、框选配图，按题补答案与解析。</p>
           <progress hidden aria-label="正在识别"></progress>
         </div>
         <div id="cards" role="region" aria-label="题干和选项" tabindex="0" hidden></div>
         <dl>
           <div><dt>识别耗时</dt><dd id="elapsed">—</dd></div>
-          <div><dt>预估成本</dt><dd id="cost">—</dd></div>
+          <div><dt>识别成本</dt><dd id="cost">—</dd></div>
           <div><dt>Token · 输入 / 输出</dt><dd id="tokens">—</dd></div>
           <div class="trace"><dt>追踪号</dt><dd id="trace">—</dd></div>
         </dl>

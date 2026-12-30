@@ -197,7 +197,7 @@ def _strip_option_labels(options: list[str]) -> list[str]:
             return options
         body = option[match.end():]
         # A、C can itself be an answer, and (A)+(B) an expression.
-        if not body or body[0] in "+-−=*/×÷" or (marker == "、" and re.match(r"[A-Za-z]\b", body)):
+        if not body or body[0] in "+-−=*/×÷" or (marker == "、" and re.match(r"[A-Za-z](?![A-Za-z])", body)):
             return options
         bodies.append(body)
         style = marker
@@ -212,20 +212,26 @@ def normalize_tex(text: str, *, enabled: bool = True) -> str:
     pieces = []
     start = 0
     opening = None
-    for token in _TEX_DELIMITER.finditer(text):
-        if token[0].startswith("\\"):
-            continue
-        if opening is None or (opening[0] == "$" and token[0] != "$"):
-            # A stray single dollar cannot open a span across a display block.
-            opening = token
-        elif token[0] == opening[0]:
-            math_text = text[opening.end():token.start()]
+    dollars = [m for m in _TEX_DELIMITER.finditer(text) if m[0].startswith("$")]
+    for i, token in enumerate(dollars):
+        # In $x$$y$ the middle dollars close and reopen inline math. Keep a
+        # separated display block after a stray dollar (e.g. $5 $$x_2$$).
+        adjacent = opening == "$" and token[0] == "$$" and not (
+            text[token.start() - 1].isspace() and i + 1 < len(dollars) and dollars[i + 1][0] == "$$"
+        )
+        if opening == token[0] or adjacent:
+            math_text = text[math_start:token.start()]
             if re.search(r"[\n\r\t]", math_text):
                 raise ValueError  # Possible JSON escape damage; never infer the intended command.
-            if enabled and token[0] == "$":
-                pieces.extend((text[start:opening.end()], _TEX_SCRIPT.sub(brace, math_text)))
+            if enabled and opening == "$":
+                pieces.extend((text[start:math_start], _TEX_SCRIPT.sub(brace, math_text)))
                 start = token.start()
-            opening = None
+            opening = "$" if adjacent else None
+        elif opening is None or opening == "$":
+            opening = token[0]
+        else:
+            continue  # Ignore unmatched dollars inside a display block.
+        math_start = token.end()
     return "".join([*pieces, text[start:]])
 
 

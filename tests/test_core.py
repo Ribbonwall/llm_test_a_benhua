@@ -117,6 +117,7 @@ class ParserTests(unittest.TestCase):
     def test_only_clear_group_labels_are_removed(self):
         unchanged = [
             ["A、C", "A、D", "B、C", "B、D"], ["A、C", "B、D"], ["A:B=2:3", "B:A=3:2"],
+            ["A、C两点重合", "B、D两点重合"],
             ["(a)+(b)", "(b)+(a)"], ["(A)+(B)", "(B)+(C)"], ["A. 甲", "（B）乙"],
             ["A. 甲"], ["B. 甲", "C. 乙"], ["A. 甲", "C. 乙"], ["A. 甲", "B."],
         ]
@@ -131,6 +132,11 @@ class ParserTests(unittest.TestCase):
         self.assertEqual(core.normalize_tex(text), expected)
         self.assertEqual(core.normalize_tex(expected), expected)
         self.assertEqual(core.normalize_tex("$5 $$x_2$$ $x_中文+y_1z$"), "$5 $$x_2$$ $x_中文+y_{1}z$")
+
+    def test_normalize_adjacent_inline_formulas(self):
+        text = r"求$x_1$$\theta^2$$y_3$的值"
+        self.assertEqual(core.normalize_tex(text), r"求$x_{1}$$\theta^{2}$$y_{3}$的值")
+        self.assertEqual(core.normalize_tex(text, enabled=False), text)
 
     def test_raw_tex_changes_only_postprocessing(self):
         questions = [{"stem": "题\n$x^2$", "options": ["$O_a$"]}]
@@ -147,7 +153,8 @@ class ParserTests(unittest.TestCase):
         self.assertEqual([log["normalize_tex"] for log in self.logs()], [True, False])
 
     def test_control_characters_are_not_silently_repaired(self):
-        for bad in ("\b甲", "甲\x1f", "\x7f乙", "\x85甲", "$\frac12$", "$\theta$", "$\rho$", "$\nu$"):
+        for bad in ("\b甲", "甲\x1f", "\x7f乙", "\x85甲", "$\frac12$", "$\theta$", "$\rho$", "$\nu$",
+                    "求$x$$\theta$的值", "求$x$$\nu$的值"):
             for raw in (False, True):
                 with self.subTest(bad=bad, raw=raw):
                     self.send.return_value = response([{"stem": "题", "options": [bad]}])

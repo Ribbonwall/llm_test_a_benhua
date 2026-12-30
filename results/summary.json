@@ -283,6 +283,27 @@
       }
     }
   ],
+  "rate_limit_recovery_diagnostic": {
+    "scope": "Content only after replacing first-run HTTP 429 failures. Additional usage; original scores, latency, cost and availability unchanged.",
+    "images_per_model": 20,
+    "interval_s": 8,
+    "raw_tex": true,
+    "verified_matching_fields": ["image_sha256", "model", "prompt_version", "profile"],
+    "runs": [
+      {
+        "model": "gpt-6.2-sol",
+        "replaced_ids": ["a_pub_006", "a_pub_007"],
+        "raw_official_overall_score": 0.9361819654561649,
+        "offline_tex_official_overall_score": 0.9592648095527077
+      },
+      {
+        "model": "gpt-6.3-astra",
+        "replaced_ids": ["a_pub_014", "a_pub_015"],
+        "raw_official_overall_score": 0.9438662452222129,
+        "offline_tex_official_overall_score": 0.9670724782315361
+      }
+    ]
+  },
   "targeted_judge": {
     "model": "gpt-6.2-sol",
     "target": "glm-5.3-flash/offline_tex",

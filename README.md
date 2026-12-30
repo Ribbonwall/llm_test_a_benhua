@@ -1,12 +1,28 @@
 # 题页 · 录题核对台
 
-[30秒演示](demo.mp4) · [实验报告](REPORT.md) · [统一输出协议 v1 与校验](schema/README.md)
+[实验报告](REPORT.md) · [统一输出协议 v1 与校验](schema/README.md)
 
-把一张题图转成可核对的录题草稿。左侧放大原图，右侧按阅读顺序逐题核对题干、TeX 和选项，可复制 JSON。最值得看的是：**一页多题有没有漏，选项有没有串到下一题，公式有没有丢负号。**
+我做了这个核对台，把一张题图转成可核对的录题草稿。左侧放大原图，右侧按阅读顺序逐题核对题干、TeX 和选项，可复制 JSON。最值得看的是：**一页多题有没有漏，选项有没有串到下一题，公式有没有丢负号。**
+
+在 [30 秒演示 demo.mp4](demo.mp4) 的前半段，我实时调用模型识别 004，这张图仍需人工复核。随后我依次点击「离线回放」里的 018、015、004，不再调用模型。
 
 题干和每条选项按 Markdown 预览，`$…$` 行内公式和 `$$…$$` 块级公式由本地 KaTeX 渲染，预览失败时保留原文，不改动 JSON。
 
 一次视觉模型调用同时看版面和文字。先做 OCR 再分题，容易在转成纯文本时丢掉分栏、上下标和选项归属；这次不另搭需要逐段标注验收的流水线。只转录，不答题、不补猜，避免把推断混进原文。结构合法也可能抄错数值，因此不自动入库。
+
+## 免密钥复现：评分与回放
+
+我在仓库里保留了 [Flash 原始预测](results/flash-raw.jsonl)，仅含公开集 20 张图的真实预测，不含原图或标准答案。把附件解压到仓库根目录的 `dataset_a_vlm/`，用 uv 和 Python 3.11 依次执行：
+
+```sh
+uv run analyze.py --normalize-from results/flash-raw.jsonl --output dataset_a_vlm/predictions.jsonl
+uv run python dataset_a_vlm/eval.py --pred dataset_a_vlm/predictions.jsonl --gt dataset_a_vlm/ground_truth.jsonl
+VLM_REPLAY_DIR=./dataset_a_vlm uv run app.py
+```
+
+第一步新建 `predictions.jsonl`，不覆盖已有文件。不想写入给定数据目录时，可先将数据包复制到临时目录，再替换上述三条命令中的数据目录路径。规范化后官方总分约为 **0.9837**。
+
+启动时会核对 `predictions.jsonl` 中的唯一 ID 和 `images/<id>.png` 的 SHA-256。打开 <http://127.0.0.1:8765/>，点击「离线回放」下的样例。回放不调用模型，显示的成本按原调用的用量统一估算：每百万 token 输入 1 美元、输出 5 美元。
 
 ## 本地启动
 
@@ -24,14 +40,6 @@ uv run app.py
 打开 <http://127.0.0.1:8765/>，拖入 PNG、JPEG 或 WebP（最多 10 MiB）。默认「完整 FULL」长边上限 2048 像素；推荐在界面手动选「精简 SMALL」（768 像素）。点击「开始识别」才会发送处理后的图片，请只用获授权的图片。
 
 [Flash 公开价](https://docs.z.ai/guides/overview/pricing)每百万 token 输入 0.15 美元、输出 0.5 美元。报告统一按输入 1、输出 5 美元做情景比较；复现该口径时先执行 `export VLM_INPUT_USD_PER_M=1 VLM_OUTPUT_USD_PER_M=5`。两者都是估算，实际费用以服务商账单为准。缺单价、缺用量或重试后总成本不明时显示「—」，不按零计。
-
-只看已有结果可免密钥启动：
-
-```sh
-VLM_REPLAY_DIR=.../目录 uv run app.py
-```
-
-该目录须含 `images/<id>.png` 和本项目生成的 `predictions.jsonl`。启动时核对唯一 ID 与原图 SHA-256；点击「离线回放」下的样例不调用模型。
 
 ## 批量复现与评分
 
@@ -99,6 +107,6 @@ uv run python "$D/eval.py" --pred cpu.jsonl --gt "$D/ground_truth.jsonl"
 
 ## AI 使用说明
 
-候选人要求从空仓重跑，不复用旧项目。为权衡成本与录题质量，而非只追求分数，候选人选择了极低成本的 CPU 对照，测试 Sol 和 Astra，增加 Judge 仅辅助找错，并用 Markdown 和 KaTeX 方便人工核对。AI 参与设计、编码、实验与审查。
+我从空仓重跑，不复用旧项目。为权衡成本与录题质量，而非只追求分数，我选择了极低成本的 CPU 对照，测试 Sol 和 Astra，增加 Judge 仅辅助找错，并用 Markdown 和 KaTeX 方便人工核对。AI 参与设计、编码、实验与审查。
 
 未沿用 AI 初版的两项做法：逐条正则去编号会误删 `A、C` 这类正文，改为整组选项从 A 连续、样式一致且通过歧义检查才去标；固定等 1 秒可能反复撞限，改为仅首次 429 按数字型 `Retry-After` 等待，缺失或无法解析才回退 1 秒。最多重试一次，两次共用 90 秒总预算；等待超过 30 秒或剩余时间不足就停止。

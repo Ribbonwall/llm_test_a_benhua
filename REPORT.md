@@ -41,6 +41,19 @@ CPU 在 M1 Pro 上用 4 线程跑 PP-OCRv6 small 检测与识别，输入原图�
 
 排除限流后，Flash 与 Astra 的差距从 .0674 缩至 .0208。这个子集只比较有返回的内容，不代表端到端可靠性。
 
+### 诊断：仅补跑首轮 429 失败图
+
+每个模型保留首轮 18 张成功预测，只替换下表中的两张失败图。已逐图核对原图 SHA-256、模型、提示词版本和 `profile` 一致，补跑保留 `--raw-tex`，改用 `--interval 8`。以下是补齐 20 图后用官方脚本重算的总分：
+
+| 模型 | 替换图号 | 原始输出 | TeX 规范化 |
+|---|---|---:|---:|
+| Sol | 006、007 | 0.9361819654561649 | 0.9592648095527077 |
+| Astra | 014、015 | 0.9438662452222129 | 0.9670724782315361 |
+
+补跑产生了额外用量。这里仅衡量补齐后的内容质量，**不覆盖首轮得分，也不更新首轮耗时、成本或可用性**。
+
+### 离线消融：保留首轮错误行
+
 下面回到 **20 图含错**，只对同一份题干和选项做行内 TeX 单字符上下标加花括号，核对同源追踪号，**新增调用为零**。状态、前三项、原调用耗时及成本不变，不重复计费。
 
 | 原始 → 规范化 | 题干相似度 | 关键项召回 | 官方总分 | 按序选项组 |
@@ -59,15 +72,15 @@ CPU 在 M1 Pro 上用 4 线程跑 PP-OCRv6 small 检测与识别，输入原图�
 
 ## 复现
 
-在仓库根目录用 Python 3.11、uv；准备可信官方数据包及 `ocr/` 下的 `PP-OCRv6_small_det_infer`、`PP-OCRv6_small_rec_infer` 目录。按 README 配置支持这三个模型的服务并安全注入凭据。使用新的私有输出目录；在线推理和 Judge 会产生费用。下例逐轮执行，不刻意重造负载重叠；限流和输出可能变化。
+在仓库根目录用 Python 3.11、uv；准备可信官方数据包，按 [README 的 CPU 对照](README.md#cpu-对照) 创建 `.venv-ocr`、安装依赖并将两个模型解压到 `models/`。按 README 配置支持这三个模型的服务并安全注入凭据。使用新的私有输出目录；在线推理和 Judge 会产生费用。下例逐轮执行，不刻意重造负载重叠；限流和输出可能变化。
 
 ```sh
 D=./dataset_a_vlm
 B=./bench3
 mkdir -m 700 "$B"
 export VLM_INPUT_USD_PER_M=1 VLM_OUTPUT_USD_PER_M=5
-uv run --with paddleocr==3.8.0 --with paddlepaddle cpu_ocr.py \
-  --models ./ocr --images "$D/images" --output "$B/cpu.jsonl"
+.venv-ocr/bin/python cpu_ocr.py \
+  --models models --images "$D/images" --output "$B/cpu.jsonl"
 for m in glm-5.3-flash gpt-6.2-sol gpt-6.3-astra; do
   VLM_MODEL=$m uv run infer.py --images "$D/images" --output "$B/$m.jsonl" \
     --profile small --interval 6 --raw-tex || echo "检查 $m 的错误行，勿删行"
@@ -75,9 +88,20 @@ for m in glm-5.3-flash gpt-6.2-sol gpt-6.3-astra; do
   uv run analyze.py --normalize-from "$B/$m.jsonl" --output "$B/$name-norm.jsonl"
 done
 uv run analyze.py --dataset "$D" --pred "$B"/*.jsonl > "$B/analysis.json"
-VLM_MODEL=gpt-6.2-sol uv run judge.py --images "$D/images" \
-  --pred "$B/flash-norm.jsonl" --output ./judge/flash.jsonl \
-  --ids a_pub_004 a_pub_011 a_pub_015 a_pub_016 a_pub_017 a_pub_018
+```
+
+可选 Judge 会发送题图与预测。获授权后按 README 单独设置 `JUDGE_MODEL`（本次为 `gpt-6.2-sol`）、`JUDGE_BASE_URL`，隐藏输入 `JUDGE_API_KEY`，不直接复用转录配置。保留 `VLM_MODEL=glm-5.3-flash`，在同一 Bash 会话中执行：
+
+```bash
+(
+  [[ "${JUDGE_MODEL:?请指定评测模型}" != "${VLM_MODEL:?请保留转录模型名}" ]] || exit 1
+  export VLM_MODEL="$JUDGE_MODEL"
+  export VLM_BASE_URL="${JUDGE_BASE_URL:?请指定评测网关}"
+  export VLM_API_KEY="${JUDGE_API_KEY:?请预设评测密钥}"
+  uv run judge.py --images "$D/images" \
+    --pred "$B/flash-norm.jsonl" --output "$B/judge-flash.jsonl" \
+    --ids a_pub_004 a_pub_011 a_pub_015 a_pub_016 a_pub_017 a_pub_018
+)
 ```
 
 `analyze.py` 已逐组调用官方评分。单独复算三模型原始同图分：

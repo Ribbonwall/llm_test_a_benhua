@@ -1,7 +1,10 @@
 .venv/
+.venv-ocr/
+models/
+dataset_a_vlm/
+bench3/
 __pycache__/
 *.py[cod]
-uv.lock
 .env
 .env.*
 logs/

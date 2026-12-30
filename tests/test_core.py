@@ -134,10 +134,11 @@ class ParserTests(unittest.TestCase):
         self.send.assert_not_called()
 
     def test_figure_prompt_model_override_and_raw_tex(self):
-        figures = [{"bbox": [0, 50, 450, 600], "caption": "几何图"},
+        figures = [{"bbox": [0, 350, 450, 600], "caption": "几何图"},
                    {"bbox": [500.5, 650, 1000, 1000], "caption": "电路图"}]
-        questions = [{"stem": "无图", "options": [], "figures": []},
-                     {"stem": "$x^2$", "options": ["A. 甲", "B. 乙"], "figures": figures}]
+        questions = [{"stem": "无图", "options": [], "bbox": [10, 0, 900, 235.5], "figures": []},
+                     {"stem": "$x^2$", "options": ["A. 甲", "B. 乙"], "bbox": [0, 250, 1000, 1000],
+                      "figures": figures}]
         self.send.return_value = response(questions)
         before = self.env.copy()
         row = core.parse_image(self.image, "a", raw_tex=True, model_override="second-model",
@@ -146,6 +147,8 @@ class ParserTests(unittest.TestCase):
         validate_result(row)
         self.assertEqual(row["status"], "ok")
         first, second = row["questions"]
+        self.assertEqual(first["bbox"], questions[0]["bbox"])
+        self.assertEqual(second["bbox"], questions[1]["bbox"])
         self.assertEqual(first["figures"], [])
         self.assertEqual(second["figures"], figures)
         self.assertEqual(second["stem"], "$x^2$")
@@ -154,13 +157,14 @@ class ParserTests(unittest.TestCase):
         self.assertEqual(body["model"], "second-model")
         self.assertEqual(body["reasoning"], {"effort": "high"})
         self.assertEqual(body["input"][0]["content"][0]["text"], core.FIGURES_INPUT_TEXT)
-        for word in ("figures", "bbox", "caption", "整页", "1000", "矢量", "大小写", "单位", "表格", "电路图"):
+        for word in ("figures", "bbox", "caption", "整页", "1000", "矢量", "大小写", "单位", "表格", "电路图",
+                     "整题", "左右", "上下", "题组", "小问", "一题多图", "null", "[x1,y1,x2,y2]"):
             self.assertIn(word, body["instructions"])
         log, = self.logs()
         self.assertNotIn("几何图", str(log))
         for record in (row["meta"], log):
             self.assertEqual(record["model"], "second-model")
-            self.assertEqual(record["prompt_version"], "transcribe-figures-v2")
+            self.assertEqual(record["prompt_version"], "transcribe-layout-v3")
             self.assertEqual(record["effort"], "high")
             self.assertEqual(record["input_tokens"], 100)
             for field in ("input_usd_per_m", "output_usd_per_m", "cost_usd"):
@@ -170,6 +174,7 @@ class ParserTests(unittest.TestCase):
         self.send.return_value = response([{"stem": "题", "options": []}])
         row = core.parse_image(self.image, "a", model_override="fake-model", effort="medium")
         self.assertNotIn("figures", row["questions"][0])
+        self.assertNotIn("bbox", row["questions"][0])
         body = json.loads(self.send.call_args.args[0].data)
         self.assertEqual(body["instructions"], core.INSTRUCTIONS)
         self.assertEqual(body["reasoning"], {"effort": "medium"})
@@ -178,6 +183,57 @@ class ParserTests(unittest.TestCase):
             self.assertEqual(record["effort"], "medium")
             self.assertEqual((record["input_usd_per_m"], record["output_usd_per_m"]), (2, 5))
             self.assertAlmostEqual(record["cost_usd"], 0.00035)
+
+    def test_layout_multiple_questions_without_figures(self):
+        boxes = [[5, 5, 500, 410], [5, 405, 500, 990], [495, 10, 990, 990]]
+        questions = [{"stem": stem, "options": [], "figures": [], "bbox": box}
+                     for stem, box in zip(("左上", "左下", "右栏"), boxes)]
+        self.send.return_value = response(questions)
+        row = core.parse_image(self.image, "a", with_figures=True)
+        validate_result(row)
+        self.assertEqual(row["status"], "ok")
+        self.assertEqual([(q["stem"], q["bbox"], q["figures"]) for q in row["questions"]],
+                         [(q["stem"], q["bbox"], []) for q in questions])
+
+    def test_legacy_or_invalid_question_bbox_keeps_text_and_figures(self):
+        figures = [{"bbox": [10, 20, 300, 400], "caption": "表格"}]
+        legacy = {"stem": "题", "options": ["甲"], "figures": figures}
+        bad_boxes = [None, {}, [0, 0, 10], [0, False, 10, 20], [0, 0, 10, "20"], [0, 0, 10, float("nan")],
+                     [-1, 0, 10, 20], [0, 0, 1001, 20], [1, 0, 1, 20], [0, 20, 10, 10]]
+        for fields in ({}, *({"bbox": box} for box in bad_boxes)):
+            with self.subTest(fields=fields):
+                self.send.return_value = response([{**legacy, **fields}])
+                row = core.parse_image(self.image, "a", with_figures=True)
+                validate_result(row)
+                self.assertEqual(row["status"], "review")
+                self.assertIn("整题", row["notice"])
+                question, = row["questions"]
+                self.assertIsNone(question["bbox"])
+                for key, value in legacy.items():
+                    self.assertEqual(question[key], value)
+
+    def test_layout_full_page_and_heavy_overlap_warn_but_keep_siblings(self):
+        second = {"stem": "第二题", "options": [], "figures": [], "bbox": [30, 500, 450, 850]}
+        for box, expected in (([0, 0, 1000, 1000], None), ([5, 5, 995, 995], None),
+                              ([10, 10, 500, 800], [10, 10, 500, 800])):
+            with self.subTest(box=box):
+                self.send.return_value = response([{**second, "stem": "第一题", "bbox": box}, second])
+                row = core.parse_image(self.image, "a", with_figures=True)
+                self.assertEqual(row["status"], "review")
+                self.assertEqual([q["bbox"] for q in row["questions"]], [expected, second["bbox"]])
+
+    def test_layout_figure_conflict_allows_small_edge_errors(self):
+        box = [50, 10, 490, 700]
+        for crop, status in (([480, 300, 495, 500], "ok"), ([600, 300, 900, 500], "review"),
+                             ([300, 300, 800, 500], "review")):
+            with self.subTest(crop=crop):
+                figures = [{"bbox": crop, "caption": "图"}]
+                self.send.return_value = response([{"stem": "题", "options": [], "figures": figures, "bbox": box}])
+                row = core.parse_image(self.image, "a", with_figures=True)
+                self.assertEqual(row["status"], status)
+                question, = row["questions"]
+                self.assertEqual(question["bbox"], box)
+                self.assertEqual(question["figures"], figures)
 
     def test_invalid_figures_warn_without_losing_text_or_valid_crops(self):
         valid = {"bbox": [10, 20, 300, 400], "caption": "表格"}
@@ -189,7 +245,8 @@ class ParserTests(unittest.TestCase):
         for fields in ({}, {"figures": None}, {"figures": {}},
                        *({"figures": [bad, valid]} for bad in bad_figures)):
             with self.subTest(fields=fields):
-                self.send.return_value = response([{"stem": "$O_a$", "options": ["甲"], **fields}])
+                self.send.return_value = response([{"stem": "$O_a$", "options": ["甲"],
+                                                    "bbox": [0, 0, 400, 500], **fields}])
                 row = core.parse_image(self.image, "a", with_figures=True)
                 validate_result(row)
                 self.assertEqual(row["status"], "review")
@@ -201,7 +258,7 @@ class ParserTests(unittest.TestCase):
         self.assertTrue(all(log["status"] == "review" for log in self.logs()))
 
     def test_figures_opt_in_review_and_rejection(self):
-        question = {"stem": "题", "options": [], "figures": []}
+        question = {"stem": "题", "options": [], "figures": [], "bbox": [0, 0, 1000, 1000]}
         self.send.side_effect = [response([question]), response([question], review=True),
                                  response([]), response([question])]
         for status in ("ok", "review", "rejected"):

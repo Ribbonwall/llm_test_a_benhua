@@ -109,6 +109,44 @@ class AppTests(unittest.TestCase):
         script = Path(__file__).with_name("question_preview.js")
         subprocess.run(["node", script], cwd=app.WEB, check=True, timeout=10)
 
+    def test_question_reflow_at_all_web_output_boundaries(self):
+        data = png()
+        row = prediction("old", data)
+        row["questions"] = [
+            {"stem": "小\n朋友", "options": ["一\n人", "两人"], "answer": "不\n改",
+             "display": {"stem_md": "小\n朋友有______人．", "options_md": ["一\n人", "两人"],
+                         "explanation_md": "保留\n换行"}},
+            {"stem": "大\n朋友", "options": []},
+        ]
+        original = json.dumps(row)
+        self.predictions.write_text(original)
+        (self.images / "old.png").write_bytes(data)
+        server = self.start(replay=True, model="gpt-6.3-astra")
+        server.cpu = Mock(has_layout=True)
+        server.cpu.parse.return_value = self.parse.return_value = row
+        hybrid = Mock()
+        hybrid.run.return_value = row
+        expected = dict(row, questions=[
+            {"stem": "小朋友", "options": ["一人", "两人"], "answer": "不\n改",
+             "display": {"stem_md": "小朋友有______人．", "options_md": ["一人", "两人"],
+                         "explanation_md": "保留\n换行"}},
+            {"stem": "大朋友", "options": []},
+        ])
+        with patch.dict(sys.modules, hybrid=hybrid):
+            for path in ("/api/replays/old", "/api/parse?profile=full",
+                         "/api/parse?profile=full&model=gpt-6.3-astra&effort=ultra",
+                         "/api/parse?profile=full&model=paddle-cpu&effort=low",
+                         "/api/parse?profile=full&model=paddle-layout&effort=low", HYBRID):
+                with self.subTest(path=path):
+                    status, body = self.request(path, None if path.startswith("/api/replays/") else data)
+                    self.assertEqual(status, 200)
+                    if path == HYBRID:
+                        self.assertEqual(json.loads(body.splitlines()[-1]), {"stage": "done", "result": expected})
+                    else:
+                        self.assertEqual(json.loads(body), expected)
+        self.assertEqual(json.dumps(row), original)
+        self.assertEqual(self.predictions.read_text(), original)
+
     def test_raw_upload_profiles_and_status_passthrough(self):
         self.start()
         for profile, status in (("small", "review"), ("full", "rejected"), ("full", "error")):
@@ -517,6 +555,18 @@ class AppTests(unittest.TestCase):
         self.assert_unavailable("q_1-a")
         image.symlink_to(outside)
         self.assert_unavailable("q_1-a", "link", "../outside", "unlisted", "%2e%2e%2foutside", "bad")
+
+    def test_replay_ignores_malformed_question_fields_during_reflow(self):
+        data = png()
+        row = prediction("legacy", data)
+        row["questions"] = [None, {"stem": [], "options": [None], "display": 3}, {"stem": "小\n朋友"}]
+        self.predictions.write_text(json.dumps(row))
+        (self.images / "legacy.png").write_bytes(data)
+        self.start(replay=True)
+        status, body = self.request("/api/replays/legacy")
+        self.assertEqual(status, 200)
+        row["questions"][-1]["stem"] = "小朋友"
+        self.assertEqual(json.loads(body), row)
 
     def test_replays_require_matching_image_sha256(self):
         data = png()

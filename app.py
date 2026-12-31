@@ -22,6 +22,7 @@ from PIL import Image
 
 import parser_core as core
 from parser_core import PROFILES, ClientDisconnected, parse_image
+from reflow import web_result
 from result_contract import _option_labels
 
 WEB = Path(__file__).with_name("web")
@@ -90,7 +91,7 @@ def load_replays(directory: str | None) -> dict:
             digest = row["meta"].get("image_sha256")
             if not isinstance(digest, str) or not re.fullmatch(r"[0-9a-f]{64}", digest):
                 continue
-            body = json.dumps(row, allow_nan=False).encode()
+            body = json.dumps(web_result(row), allow_nan=False).encode()
             image = root / "images" / f"{key}.png"
             if len(body) <= MAX_REPLAY_ROW and replay_png(image, digest):
                 rows[key] = (body, image, digest)
@@ -387,7 +388,7 @@ class Handler(BaseHTTPRequestHandler):
 
                 row = hybrid.run(data, layout_row, model, effort, profile, teach,
                                  progress=progress, check_connected=self.check_connected)
-                progress({"stage": "done", "result": row})
+                progress({"stage": "done", "result": web_result(row)})
             except ClientDisconnected:
                 return
             except Exception:
@@ -405,7 +406,7 @@ class Handler(BaseHTTPRequestHandler):
             if self.path == "/api/enrich":
                 result = self.post_enrich()
             elif route == "/api/parse":
-                result = self.post_parse(query)
+                result = web_result(self.post_parse(query))
             else:
                 return self.reply(404)
             if result is None:  # Request validation already sent an error response.

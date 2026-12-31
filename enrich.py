@@ -68,8 +68,8 @@ def _input_text(question: dict) -> str:
     return text
 
 
-# Recognize malformed references for removal, but only render exact, local indices.
-_FIGURE_START = re.compile(r"\{\{\s*fig(?:ure)?(?=[:：=+_\s0-9-])", re.IGNORECASE)
+# Reserve only the fig: namespace, as in transcription; {{fig_1}} can be a TeX group.
+_FIGURE_START = re.compile(r"\{\{[ \t]*fig[ \t]*[:：]", re.IGNORECASE)
 _FIGURE_TOKEN = re.compile(_FIGURE_START.pattern + r"[^{}\n]*\}\}", re.IGNORECASE)
 
 

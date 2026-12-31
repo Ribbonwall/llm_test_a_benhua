@@ -96,16 +96,27 @@ class EnrichTests(unittest.TestCase):
         self.assertNotIn("{{fig:", str(self.logs()))
 
     def test_unmarked_tex_groups_are_preserved_without_figures(self):
-        answer = r"$a_{{fig}} + b_{{1}}$"
-        self.transcribe.return_value = json.dumps(dict(SOLUTION, answer=answer))
-        row = enrich.enrich(self.data, dict(QUESTION, figures=[]), "base", "low")
-        self.assertEqual(row["answer"], answer)
-        self.assertEqual(row["display"]["answer_md"], answer)
-        self.assertEqual(row["display"]["source"], "fallback")
+        for answer in (r"$a_{{fig}} + b_{{1}}$", r"$x_{{fig_1}}$", r"$x_{{fig1}}$",
+                       r"$x_{{fig+1}} + y_{{fig-1}}$", r"${{fig=1}}$", r"$x_{{fig + 1}}$"):
+            with self.subTest(answer=answer):
+                self.transcribe.return_value = json.dumps(dict(SOLUTION, answer=answer))
+                row = enrich.enrich(self.data, dict(QUESTION, figures=[]), "base", "low")
+                self.assertEqual(row["answer"], answer)
+                self.assertEqual(row["display"]["answer_md"], answer)
+                self.assertEqual(row["display"]["source"], "fallback")
+
+    def test_tex_groups_survive_alongside_local_and_invalid_references(self):
+        tex = r"$x_{{fig_1}} + y_{{fig2}}$"
+        explanation = tex + "\n{{fig:https://example.org/image}}{{fig:2}}{{fig:1}}"
+        self.transcribe.return_value = json.dumps(dict(SOLUTION, explanation=explanation))
+        row = enrich.enrich(self.data, QUESTION, "base", "low")
+        self.assertEqual(row["explanation"], tex)
+        self.assertEqual(row["display"]["explanation_md"], tex + "\n{{fig:1}}")
+        self.assertEqual(row["display"]["source"], "vlm")
 
     def test_no_figures_or_invalid_reference_falls_back_to_text(self):
         for figures, token in (([], "{{fig:1}}"), (None, ""), (QUESTION["figures"], "{{fig:2}}"),
-                               (QUESTION["figures"], "{{fig:0}}{{fig:-1}}{{fig:01}}{{fig:x}}{{FIG:1}}{{fig=1}}"),
+                               (QUESTION["figures"], "{{fig:0}}{{fig:-1}}{{fig:01}}{{fig:x}}{{FIG:1}}{{ fig ：1}}"),
                                (QUESTION["figures"], "{{fig:https://example.org/image}}")):
             with self.subTest(figures=figures, token=token):
                 self.transcribe.return_value = json.dumps(dict(SOLUTION, answer=token + SOLUTION["answer"]))

@@ -1,8 +1,9 @@
 import hashlib
 import io
+import os
 import unittest
 from copy import deepcopy
-from unittest.mock import patch
+from unittest.mock import call, patch
 
 from PIL import Image
 
@@ -33,6 +34,9 @@ def layout(data, count=2, status="review"):
 
 class HybridTests(unittest.TestCase):
     def setUp(self):
+        self.enterContext(patch.dict(os.environ))
+        os.environ.pop("VLM_HYBRID_GAP_SECONDS", None)
+        self.sleep = self.enterContext(patch.object(hybrid.time, "sleep"))
         # After EXIF rotation, the upper half is red and the lower half is blue.
         page = Image.new("RGB", (102, 103), "blue")
         page.paste("red", (0, 0, 51, 103))
@@ -64,6 +68,9 @@ class HybridTests(unittest.TestCase):
         self.assertEqual(out["status"], "review")
         self.assertEqual((meta["pipeline"], meta["model"], meta["effort"], meta["profile"]),
                          ("hybrid", "chosen", "low", "small"))
+        self.assertEqual(meta["gap_seconds"], 0)
+        self.assertIs(meta["teach"], True)
+        self.sleep.assert_not_called()
         self.assertGreaterEqual(meta["elapsed_ms"], 30)
         self.assertEqual(meta["image_sha256"], row["meta"]["image_sha256"])
         stages = [("transcribe", 1), ("enrich", 1), ("transcribe", 2), ("enrich", 2)]
@@ -162,6 +169,83 @@ class HybridTests(unittest.TestCase):
                 self.assertTrue(q["stem"].startswith("OCR"))
         self.parse.assert_not_called()
         self.solve.assert_not_called()
+
+    def test_gap_only_between_actual_stages_including_failures(self):
+        os.environ["VLM_HYBRID_GAP_SECONDS"] = "1.5"
+        row = layout(self.data, 4)
+        row["questions"][1]["bbox"] = None
+        self.parse.side_effect = [TimeoutError(), result(self.data), result(self.data)]
+        self.solve.side_effect = [TimeoutError(), self.solve.return_value]
+        with patch.object(hybrid.time, "monotonic", return_value=0):
+            out = self.process(row)
+        self.assertEqual(out["meta"]["gap_seconds"], 1.5)
+        self.assertEqual([(c["stage"], c["order"]) for c in out["meta"]["calls"]],
+                         [("transcribe", 1), ("transcribe", 3), ("enrich", 3), ("transcribe", 4), ("enrich", 4)])
+        self.assertEqual(self.sleep.call_args_list, [call(1.5)] * 4)
+
+    def test_gap_excludes_stage_duration_and_counts_intervening_work(self):
+        os.environ["VLM_HYBRID_GAP_SECONDS"] = "30"
+        now = 0
+
+        def parse(png, sample, **kw):
+            nonlocal now
+            now += 40
+            return result(png, sample=sample)
+
+        def progress(event):
+            nonlocal now
+            if event["order"] == 2:
+                now += 5
+            elif event["order"] == 3:
+                now += 31
+
+        self.parse.side_effect = parse
+        with patch.object(hybrid.time, "monotonic", side_effect=lambda: now):
+            out = self.process(layout(self.data, 3), teach=False, progress=progress)
+        self.assertIs(out["meta"]["teach"], False)
+        self.sleep.assert_called_once_with(25)
+        self.solve.assert_not_called()
+
+    def test_invalid_gap_fails_before_any_stage(self):
+        for value in ("", "oops", "nan", "inf", "-inf", "-0.1", "30.01"):
+            with self.subTest(value=value):
+                os.environ["VLM_HYBRID_GAP_SECONDS"] = value
+                with self.assertRaisesRegex(ValueError, "VLM_HYBRID_GAP_SECONDS.*0.*30"):
+                    self.process(layout(self.data))
+        self.parse.assert_not_called()
+        self.solve.assert_not_called()
+        self.sleep.assert_not_called()
+
+    def test_disconnect_during_gap_rechecks_progress_before_billing(self):
+        os.environ["VLM_HYBRID_GAP_SECONDS"] = "1"
+        events = []
+
+        def progress(event):
+            events.append(event)
+            if self.sleep.called:
+                raise BrokenPipeError
+
+        with self.assertRaises(BrokenPipeError):
+            self.process(layout(self.data), progress=progress)
+        self.assertEqual(events[-1], dict(stage="enrich", order=1, total=2))
+        self.assertEqual(events[-1], events[-2])
+        self.parse.assert_called_once()
+        self.solve.assert_not_called()
+
+    def test_rate_limit_notices_distinguish_ocr_fallback_from_failed_solution(self):
+        failed = result(self.data, 0, "error")
+        failed["meta"]["error_type"] = "rate_limit"
+        self.parse.side_effect = [failed, result(self.data)]
+        self.solve.return_value = dict(status="error", answer="答", explanation="解", meta=dict(error_type="rate_limit"))
+        first, second = self.process(layout(self.data))["questions"]
+        self.assertEqual(first["stem"], "OCR0")
+        self.assertRegex(first["transcription"]["notice"], "限流.*本地 OCR.*未生成答案")
+        self.assertNotIn("enrichment", first)
+        solution = second["enrichment"]
+        self.assertRegex(solution["notice"], "限流.*保留转录结果.*未生成答案")
+        self.assertEqual((solution["answer"], solution["explanation"]), ("", ""))
+        self.assertEqual(self.parse.call_count, 2)
+        self.solve.assert_called_once()
 
     def test_progress_disconnect_stops_before_next_call(self):
         def disconnect(event):

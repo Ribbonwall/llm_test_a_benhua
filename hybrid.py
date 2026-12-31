@@ -3,6 +3,7 @@
 import hashlib
 import io
 import math
+import os
 import time
 from copy import deepcopy
 
@@ -13,6 +14,17 @@ import parser_core as core
 from result_contract import validate_result
 
 MAX_QUESTIONS = 12
+
+
+def _gap_seconds() -> float:
+    message = "VLM_HYBRID_GAP_SECONDS 必须是 0 到 30 之间的有限秒数（含边界）。"
+    try:
+        gap = float(os.getenv("VLM_HYBRID_GAP_SECONDS", "0"))
+    except ValueError:
+        raise ValueError(message) from None
+    if not 0 <= gap <= 30:
+        raise ValueError(message)
+    return gap
 
 
 def _page(data: bytes) -> Image.Image:
@@ -80,7 +92,21 @@ def _call(calls: list, stage: str, order: int, func, *args, **kwargs) -> dict:
 
 
 def _process(page: Image.Image, questions: list, calls: list, model: str, effort: str, profile: str,
-             teach: bool, emit) -> None:
+             teach: bool, emit, gap_seconds: float) -> None:
+    last_end = None
+
+    def call(stage, order, func, *args, **kwargs):
+        nonlocal last_end
+        emit(stage, order)
+        if gap_seconds and last_end is not None:
+            remaining = gap_seconds - (time.monotonic() - last_end)
+            if remaining > 0:
+                time.sleep(remaining)
+                emit(stage, order)  # Recheck the connection before starting another billed call.
+        result = _call(calls, stage, order, func, *args, **kwargs)
+        last_end = time.monotonic()
+        return result
+
     boxes = []
     for q in questions:
         try:
@@ -102,14 +128,16 @@ def _process(page: Image.Image, questions: list, calls: list, model: str, effort
         except (OSError, ValueError):
             _record(q, "skipped", "切片生成失败，已保留本地 OCR，请复核。")
             continue
-        emit("transcribe", order)
-        row = _call(calls, "transcribe", order, core.parse_image, png, q["question_id"], profile=profile,
-                    model_override=model, effort=effort, with_figures=False)
+        row = call("transcribe", order, core.parse_image, png, q["question_id"], profile=profile,
+                   model_override=model, effort=effort, with_figures=False)
         try:
             validate_result(row)
             item, = row["questions"]
         except ValueError:
-            _record(q, "fallback", "转录失败或未识别到唯一完整题目，已保留本地 OCR，请复核。", row["meta"])
+            notice = "转录失败或未识别到唯一完整题目，已保留本地 OCR，请复核。"
+            if row["meta"].get("error_type") == "rate_limit":
+                notice = "转录服务限流，已保留本地 OCR，未生成答案，请稍后重试。"
+            _record(q, "fallback", notice, row["meta"])
             continue
         for field in ("stem", "options", "option_labels"):
             q[field] = item[field]
@@ -121,16 +149,18 @@ def _process(page: Image.Image, questions: list, calls: list, model: str, effort
         except ValueError:
             q["transcription"]["notice"] += "配图框无效或越界，已跳过解析，请复核。"
             continue
-        emit("enrich", order)
-        solution = _call(calls, "enrich", order, enrich.enrich, png, target, model, effort)
+        solution = call("enrich", order, enrich.enrich, png, target, model, effort)
         if solution.get("status") != "ok":
             solution["answer"] = solution["explanation"] = ""
+            if solution["meta"].get("error_type") == "rate_limit":
+                solution["notice"] = "解析服务限流，已保留转录结果，未生成答案，请稍后重试。"
         q["enrichment"] = solution
 
 
 def run(data: bytes, layout_row: dict, model: str, effort: str, profile: str, teach: bool, *, progress=None) -> dict:
     """Consume a completed Paddle result without holding the CPU parser lock."""
     start = time.monotonic()
+    gap_seconds = _gap_seconds()
     validate_result(layout_row)
     row = deepcopy(layout_row)
     layout = row["meta"]
@@ -160,9 +190,10 @@ def run(data: bytes, layout_row: dict, model: str, effort: str, profile: str, te
                 _record(q, "skipped", row["notice"])
         else:
             with page:
-                _process(page, questions, calls, model, effort, profile, teach, emit)
+                _process(page, questions, calls, model, effort, profile, teach, emit, gap_seconds)
 
     meta = row["meta"] = dict(pipeline="hybrid", layout=layout, model=model, effort=effort, profile=profile,
+                              gap_seconds=gap_seconds, teach=bool(teach),
                               trace_id=layout["trace_id"], image_sha256=layout["image_sha256"], calls=calls,
                               error_type=layout["error_type"], elapsed_ms=layout["elapsed_ms"] + core._elapsed(start))
     for field in ("input_tokens", "output_tokens", "cost_usd"):

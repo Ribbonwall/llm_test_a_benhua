@@ -529,10 +529,45 @@ function figureWorkflow() {
     context.render({status: 'ok', questions: [q]}, true, 'original');
     return select('#cards').all('article')[0];
   }
+  const positions = target => target.all('canvas').map(n => n.drawn[1]);
+  const rows = target => target.all('span').filter(n => n.className === 'figure-row').map(positions);
+  const mixed = {stem: '题干\n后文', options: ['B', 'B', '$C$', 'D', 'E + 1'],
+    option_labels: ['A', 'B', 'C', 'D', 'E'], figures: [...figures, {bbox: [500, 0, 550, 100], caption: ''}],
+    display: {source: 'vlm', stem_md: '题干\n{{fig:1}}\n{{fig:2}}\n后文',
+      options_md: ['B{{fig:3}}', 'B{{fig:5}}', '$C${{fig:4}}', 'D', 'E + 1']},
+    enrichment: {status: 'ok', answer: '答', explanation: '解', display: {source: 'vlm',
+      answer_md: '答{{fig:2}}\r\n{{fig:1}}', explanation_md: '解{{fig:4}}{{fig:3}}\t {{fig:2}}\n\n{{fig:5}}'}}};
+  const mixedCard = show(mixed), mixedStem = mixedCard.children.find(n => n.className === 'stem');
+  const items = mixedCard.children.find(n => n.className === 'options').children;
+  assert.deepEqual(rows(mixedStem), [[80], [160]]);
+  assert.equal(items[0].textContent, 'B');
+  assert.equal(items[1].textContent, '');
+  assert.deepEqual(rows(items[1]), [[400]]);
+  assert.equal(items[2].all('annotation')[0].textContent, 'C');
+  assert.equal(items[3].textContent, 'D');
+  assert.equal(items[4].textContent, 'E + 1');
+  assert.equal(mixed.options[1], 'B');
+  assert.equal(mixed.display.options_md[1], 'B{{fig:5}}');
+  const solutions = mixedCard.all('div').filter(n => n.className === 'solution');
+  assert.deepEqual(rows(solutions[0]), [[160], [80]]);
+  assert.deepEqual(rows(solutions[1]), [[320, 240, 160], [400]]);
+  const manager = mixedCard.all('details')[1];
+  manager.open = true;
+  manager.ontoggle();
+  const change = manager.all('select')[0];
+  change.onchange();
+  assert.ok(mixed.enrichment);
+  change.value = 'end';
+  change.onchange();
+  assert.deepEqual(rows(mixedStem), [[160], [80]]);
+  assert.equal(mixedCard.all('div').filter(n => n.className === 'solution').length, 0);
+  assert.ok(!mixed.enrichment);
+  assert.equal(mixed.display.options_md[1], 'B{{fig:5}}');
+  assert.deepEqual(mixed.figures.map(f => f.bbox[0]), [100, 200, 300, 400, 500]);
+
   const article = show(question);
   const body = article.children.find(n => n.className === 'stem');
   const choices = article.children.find(n => n.className === 'options');
-  const positions = target => target.all('canvas').map(n => n.drawn[1]);
   assert.deepEqual(positions(body), [320, 80, 240]);
   assert.deepEqual(body.all('span').map(n => n.all('canvas').length), [1, 2]);
   assert.equal(body.all('p')[0].children[0].className, 'figure-row');

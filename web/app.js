@@ -230,7 +230,7 @@ function figureRow(numbers, figures) {
 function questionInline(state, silent) {
   const {src, pos, posMax} = state;
   if (state.env.withFigures && src.startsWith('{{fig:', pos)) {
-    const group = /^\{\{fig:[1-9]\d*\}\}(?:\s*\{\{fig:[1-9]\d*\}\})*/.exec(src.slice(pos, posMax));
+    const group = /^\{\{fig:[1-9]\d*\}\}(?:[\t\p{Zs}]*\{\{fig:[1-9]\d*\}\})*/u.exec(src.slice(pos, posMax));
     if (!group) return false;
     if (!silent) state.push('figures', '', 0).content = group[0];
     state.pos += group[0].length;
@@ -324,8 +324,7 @@ const markdownTags = new Set(['p', 'strong', 'em', 's', 'blockquote', 'ul', 'ol'
 function renderQuestionText(target, text, figures) {
   let parent = target, failed = false;
   try {
-    const source = figures ? text.replace(/(\{\{fig:\d+\}\})\s+(?=\{\{fig:)/g, '$1 ') : text;
-    const tokens = markdown.parse(source, {withFigures: !!figures}).flatMap(t => t.type === 'inline' ? t.children : t);
+    const tokens = markdown.parse(text, {withFigures: !!figures}).flatMap(t => t.type === 'inline' ? t.children : t);
     // A marker swallowed by a code fence, escape or TeX cannot safely be rendered there.
     if (figures && tokens.filter(t => t.type === 'figures').map(t => t.content).join('').replace(/\s/g, '') !==
         (text.match(figureMarker) || []).join('')) throw new Error('Invalid figure position');
@@ -858,9 +857,12 @@ function render(row, replay, image = upload) {
       options.replaceChildren();
       const [text, ...choices] = questionLayout(question);
       if (renderQuestionText(stem, text, question.figures)) previewFailed = true;
-      for (const choice of choices) {
+      for (const [index, choice] of choices.entries()) {
         const li = node('li');
-        if (renderQuestionText(li, choice, question.figures)) previewFailed = true;
+        // The parser prefixes image-only options with the list label to keep v1 text nonempty.
+        const label = question.option_labels?.[index] ?? String.fromCharCode(65 + index);
+        const placeholder = question.options[index] === label && choice.startsWith(`${label}{{fig:`);
+        if (renderQuestionText(li, placeholder ? choice.slice(label.length) : choice, question.figures)) previewFailed = true;
         options.append(li);
       }
     }

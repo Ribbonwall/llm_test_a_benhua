@@ -10,6 +10,7 @@ import re
 import sys
 import time
 import uuid
+from bisect import bisect_right
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from typing import NamedTuple
@@ -132,8 +133,8 @@ def _rows(words, *, align_top=False):
         yield row
 
 
-def _lines(words):
-    return [(_union([b for b, _ in row]), " ".join(t for _, t in sorted(row))) for row in _rows(words)]
+def _line(row):
+    return _union([b for b, _ in row]), " ".join(t for _, t in row)
 
 
 def _gutters(boxes):
@@ -155,7 +156,7 @@ def _columns(words, figures, paragraphs):
         left, right = ([(b, t) for b, t in words if (b.x < cut) == side] for side in (True, False))
         if not left or not right:
             continue
-        flows = [_lines(side) for side in (left, right)]
+        flows = [[_line(sorted(row)) for row in _rows(side)] for side in (left, right)]
         starts = [flow[0] for flow in flows]
         if any(cpu_ocr.OPTION.match(t) for _, t in starts):
             continue
@@ -172,7 +173,7 @@ def _columns(words, figures, paragraphs):
     return [(words, figures, paragraphs)]
 
 
-def _parse(text):
+def _option_marks(text):
     # Parenthesized symbols inside prose (e.g. 物质(A)和物质(B)) aren't choices.
     marks = list(cpu_ocr.OPTION.finditer(text))
     while marks:
@@ -180,6 +181,11 @@ def _parse(text):
         if not start or text[start - 1].isspace() or text[start - 1] in "：:？?。；;）)":
             break
         marks.pop(0)
+    return marks
+
+
+def _parse(text):
+    marks = _option_marks(text)
     labels = "".join(m[1] or m[2] for m in marks)
     if len(labels) >= 2 and "ABCDEFGH".startswith(labels):
         ends = [m.start() for m in marks[1:]] + [len(text)]
@@ -189,8 +195,66 @@ def _parse(text):
     return text, []
 
 
+def _label_x(fragments, offset):
+    # A single OCR fragment can contain several labels; interpolate only within it.
+    for box, text in fragments:
+        if offset < len(text):
+            return box.x + offset * (box.r - box.x) / len(text)
+        offset -= len(text) + 1
+
+
+def _display(block, stem, options, rows):
+    if not rows:
+        return dict(stem_md=stem, options_md=options.copy(), source="paddle")
+    lines = [part.split("\n") for part in [stem, *options]]
+    anchors = {}
+    starts = [0]
+    if options:
+        text = "\n".join(t for _, t, _ in block)
+        offsets = [0]
+        for _, value, _ in block[:-1]:
+            offsets.append(offsets[-1] + len(value) + 1)
+        for index, mark in enumerate(_option_marks(text), 1):
+            line = bisect_right(offsets, mark.start()) - 1
+            x = _label_x(block[line][2], mark.start() - offsets[line])
+            anchors.setdefault(line, []).append((x, index))
+            starts.append(bisect_right(offsets, mark.end()) - 1)
+
+    def slot(box):
+        x, y = (box.x + box.r) / 2, (box.y + box.b) / 2
+        line = -1
+        for i, (bounds, _, _) in enumerate(block):
+            if y < bounds.y or (y <= bounds.b and x < bounds.x):
+                break
+            line = i
+        label_line = max((i for i in anchors if i <= line), default=None)
+        if label_line is None:
+            return 0, min(line + 1, len(lines[0]))
+        labels = anchors[label_line]
+        # Horizontal choices share a baseline, not necessarily a text box.
+        part = next((n for left, n in reversed(labels) if left <= x), None)
+        # A diagram covering multiple labels has no unambiguous choice.
+        if part is None or sum(box.x <= left <= box.r for left, _ in labels) > 1:
+            return 0, len(lines[0])
+        return part, max(0, min(line - starts[part] + 1, len(lines[part])))
+
+    inserts = {}
+    number = 0
+    for row in rows:
+        grouped = {}
+        for box, _ in row:
+            number += 1
+            grouped.setdefault(slot(box), []).append("{{fig:%d}}" % number)
+        for position, markers in grouped.items():
+            inserts.setdefault(position, []).append(" ".join(markers))
+    for (part, index), markers in sorted(inserts.items(), reverse=True):
+        lines[part][index:index] = markers
+    rendered = ["\n".join(items) for items in lines]
+    return dict(stem_md=rendered[0], options_md=rendered[1:], source="paddle")
+
+
 def _new_question(block, box, text, regions, captions):
-    previous, last = block[-1]
+    previous, last, _ = block[-1]
     # Require whitespace of at least one line and no shared text region.
     if box.y - previous.b < max(40, min(previous.b - previous.y, box.b - box.y)):
         return False
@@ -204,7 +268,7 @@ def _new_question(block, box, text, regions, captions):
         return False
     if any(p.overlap(box) > box.area / 2 and p.overlap(previous) > previous.area / 2 for p in regions):
         return False
-    stem, options = _parse("\n".join(t for _, t in block))
+    stem, options = _parse("\n".join(t for _, t, _ in block))
     if not any(ch.isalnum() for ch in stem):
         return False
     return bool(options) or (last.endswith(("?", "？")) and not cpu_ocr.OPTION.match(last)
@@ -224,12 +288,14 @@ def questions(page, boxes, width: int, height: int) -> list[dict]:
         obstacles = [b for b, _ in column + images]
         images = [(_pad(b, obstacles), label) for b, label in images]
         blocks = []
-        for box, text in _lines(column):
+        for row in _rows(column):
+            fragments = sorted(row)
+            box, text = _line(fragments)
             if not blocks or cpu_ocr.NUMBER.match(text) or _new_question(blocks[-1], box, text, regions, captions):
                 blocks.append([])
-            blocks[-1].append((box, text))
+            blocks[-1].append((box, text, fragments))
         for i, block in enumerate(blocks):
-            stem, options = _parse("\n".join(t for _, t in block))
+            stem, options = _parse("\n".join(t for _, t, _ in block))
             body = cpu_ocr.NUMBER.sub("", stem).strip()
             if not any(ch.isalnum() for ch in body) or not (options or _cue(body)):
                 continue
@@ -237,13 +303,14 @@ def questions(page, boxes, width: int, height: int) -> list[dict]:
             top = block[0][0].y - 12 if i else 0
             bottom = blocks[i + 1][0][0].y if i + 1 < len(blocks) else 1000
             owned = [(b, label) for b, label in images if top <= b.y and b.b <= bottom]
-            bounds = [b for b, _ in block + owned]
+            bounds = [b for b, _, _ in block] + [b for b, _ in owned]
             # Include unrecognized fragments at the edges of matching text regions.
             bounds.extend(p for p in regions if top <= p.y and p.b <= bottom
-                          and any(p.overlap(b) > b.area / 2 for b, _ in block))
+                          and any(p.overlap(b) > b.area / 2 for b, _, _ in block))
+            rows = [sorted(row) for row in _rows(owned, align_top=True)]
             result.append(dict(stem=stem, options=options, bbox=list(_union(bounds)),
-                               figures=[dict(bbox=list(b), caption=label)
-                                        for row in _rows(owned, align_top=True) for b, label in sorted(row)]))
+                               figures=[dict(bbox=list(b), caption=label) for row in rows for b, label in row],
+                               display=_display(block, stem, options, rows)))
     return result
 
 
@@ -283,7 +350,7 @@ def transcribe(engine, layout, path: Path) -> dict:
     row = build_result(sample_id=path.stem, status=status, notice=NOTICES.get(error, NOTICES[status]),
                        questions=items, meta=meta)
     for question, item in zip(row["questions"], items, strict=True):
-        question.update(bbox=item["bbox"], figures=item["figures"])
+        question.update(bbox=item["bbox"], figures=item["figures"], display=item["display"])
     return row
 
 

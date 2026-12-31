@@ -2,6 +2,7 @@ import hashlib
 import io
 import json
 import os
+import re
 import sys
 import tempfile
 import unittest
@@ -25,6 +26,35 @@ def layout(*regions):
 
 
 class LayoutRulesTests(unittest.TestCase):
+    def test_display_preserves_text_and_places_each_figure_once(self):
+        words = page(("1. 观察下图，", 50, 160, 500, 190), ("哪一项正确？", 50, 350, 600, 380),
+                     ("A. 前半", 50, 500, 250, 530), ("后半", 50, 660, 250, 690),
+                     ("B. 乙", 50, 710, 250, 740))
+        boxes = layout(("image", 100, 10, 470, 120), ("chart", 530, 230, 930, 320),
+                       ("table", 50, 220, 460, 320), ("image", 100, 400, 600, 480),
+                       ("image", 100, 550, 600, 630), ("image", 100, 780, 600, 970))
+        item, = layout_ocr.questions(words, boxes, 1000, 1000)
+        display = item["display"]
+        self.assertEqual(display, dict(source="paddle",
+            stem_md="{{fig:1}}\n1. 观察下图，\n{{fig:2}} {{fig:3}}\n哪一项正确？\n{{fig:4}}",
+            options_md=["前半\n{{fig:5}}\n后半", "乙\n{{fig:6}}"]))
+        parts = [display["stem_md"], *display["options_md"]]
+        marker = re.compile(r"\{\{fig:(\d+)\}\}")
+        self.assertEqual(list(map(int, marker.findall("".join(parts)))), list(range(1, len(item["figures"]) + 1)))
+        for part, original in zip(parts, [item["stem"], *item["options"]], strict=True):
+            self.assertEqual(marker.sub("", part).split(), original.split())
+
+    def test_display_horizontal_choices_use_label_positions_and_fallback(self):
+        words = page(("选哪一项？", 50, 60, 900, 100), ("A. 较长选项", 50, 150, 300, 190),
+                     ("B. 乙", 450, 150, 600, 190))
+        boxes = layout(("image", 50, 220, 390, 480), ("image", 460, 225, 900, 480),
+                       ("table", 20, 540, 960, 900))
+        item, = layout_ocr.questions(words, boxes, 1000, 1000)
+        self.assertEqual(item["display"], dict(source="paddle", stem_md="选哪一项？\n{{fig:3}}",
+                                               options_md=["较长选项\n{{fig:1}}", "乙\n{{fig:2}}"]))
+        plain, = layout_ocr.questions(words, [], 1000, 1000)
+        self.assertEqual(plain["display"], dict(source="paddle", stem_md="选哪一项？", options_md=["较长选项", "乙"]))
+
     def test_figure_padding_preserves_minimum_column_gutter(self):
         words = page(("1. 求面积？", 50, 50, 460, 90), ("2. 求周长？", 540, 50, 950, 90))
         boxes = layout(("image", 50, 130, 480, 500), ("image", 520, 130, 950, 500))
@@ -159,6 +189,7 @@ class LayoutBatchTests(unittest.TestCase):
             self.assertEqual(row["meta"]["image_sha256"], hashlib.sha256(path.read_bytes()).hexdigest())
             item, = row["questions"]
             self.assertEqual(item["option_labels"], ["A", "B"])
+            self.assertEqual(item["display"], dict(source="paddle", stem_md="怎么计算？", options_md=["甲", "乙\n{{fig:1}}"]))
             self.assertEqual(item["bbox"], [25, 100, 1000, 1000])
             self.assertEqual(item["figures"][0]["bbox"], [542, 442, 1000, 1000])
 

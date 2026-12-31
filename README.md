@@ -26,16 +26,17 @@
 
 ### 核对台：串联、CPU 切题或旧版视觉回放
 
-[串联记录](results/hybrid.jsonl) 含 004、011、015 三条真实结果，样本 ID 已映射回公开图名（如 `a_pub_004.png` 对应 `a_pub_004`）。按下方注释将该文件复制为 `predictions.jsonl` 即可离线回放，无需安装 Paddle。
+[当前回放](results/display.jsonl)：011 看两题三图与解析，018 看公式选项。两页均为 `gpt-6.3-astra`（`full`、`high`）串联结果，018 取首次限流后的独立补跑。另含 CPU 切题 004、017 和非题拒识 015。按下方命令复制原图和回放文件，无需安装 Paddle。
+
+[历史串联记录](results/hybrid.jsonl) 含 004、011、015 三条真实结果，样本 ID 已映射回公开图名（如 `a_pub_004.png` 对应 `a_pub_004`）。
 
 [CPU 切题示例](results/layout.jsonl) 可回放版面分析 + OCR 的结果，无需安装 Paddle。[旧版记录](results/desk.jsonl) 仍为 `transcribe-figures-v2`，不是视频中的 v3 回放文件。它含 004、018 的配图、004 的参考解答和 015 的拒识结果，没有整题框。
 
 ```sh
 R=$(mktemp -d)
 cp -R dataset_a_vlm/images "$R/images"
-cp results/layout.jsonl "$R/predictions.jsonl"
-# 若回放串联，将上方 layout.jsonl 复制命令替换为：cp results/hybrid.jsonl "$R/predictions.jsonl"
-# 若回放旧版，将上方 layout.jsonl 复制命令替换为：cp results/desk.jsonl "$R/predictions.jsonl"
+# 其他回放可将 display.jsonl 换为 hybrid.jsonl、layout.jsonl 或 desk.jsonl
+cp results/display.jsonl "$R/predictions.jsonl"
 VLM_REPLAY_DIR="$R" uv run app.py
 ```
 
@@ -55,7 +56,7 @@ VLM_REPLAY_DIR=./dataset_a_vlm uv run app.py
 
 ## 本地启动
 
-主项目用 uv、Python 3.11，入口是 `uv run app.py`。推荐 `glm-5.3-flash`。请把示例地址换成获授权、支持图片输入和 OpenAI 兼容 **Responses SSE** 的网关（以 `/v1` 结尾，程序追加 `/responses`；仅支持 Chat Completions 不够）。在 Bash 中预设密钥，输入时不回显，不把密钥写入命令历史或仓库：
+主项目用 uv、Python 3.11，入口是 `uv run app.py`。串联展示推荐 `gpt-6.3-astra`（`full`、`high`），批量纯转录可用下例的 `glm-5.3-flash`。请把示例地址换成获授权、支持图片输入和 OpenAI 兼容 **Responses SSE** 的网关（以 `/v1` 结尾，程序追加 `/responses`；仅支持 Chat Completions 不够）。在 Bash 中预设密钥，输入时不回显，不把密钥写入命令历史或仓库：
 
 ```bash
 export VLM_BASE_URL=https://example.com/v1
@@ -74,7 +75,7 @@ uv run app.py
 
 ### Web 串联：Paddle 切题 → VLM
 
-先配置上面的联网 VLM，再按下方「本地 CPU」安装 Paddle 和检测、识别、版面三个模型，设置 `PADDLE_MODELS_DIR` 并用 Paddle 环境启动。选择视觉模型，勾选「Paddle 切题 → VLM」（默认关闭），确认后本地切题，按题串行发送切片，逐题计费。**「自动逐题教学解析」默认勾选，另计费**；只要转录就取消勾选。当前串联使用 `transcribe-crop-v1` 和可选的 `enrich-v2`，不同于上面的历史演示和回放记录。
+先配置上面的联网 VLM，再按下方「本地 CPU」安装 Paddle 和检测、识别、版面三个模型，设置 `PADDLE_MODELS_DIR` 并用 Paddle 环境启动。选择视觉模型，勾选「Paddle 切题 → VLM」（默认关闭），确认后本地切题，按题串行发送切片，逐题计费。**「自动逐题教学解析」默认勾选，另计费**；只要转录就取消勾选。当前串联使用 `transcribe-crop-v1` 和可选的 `enrich-v2`，与 `display.jsonl` 中的串联样例一致，不同于历史演示。
 
 - 本地切题数**超过 12 题**时整页不联网，请分批上传。题框无效、与其他题框重叠或裁片覆盖整页时跳过该题，保留本地 OCR。切片仍可能带入邻题内容，请核对边界。
 - 每张切片须恰好转录出一题，否则保留 OCR。仅转录为 `ok` 且配图框有效、未越界时，才用该切片另行生成解析。答案只写入 `enrichment`，不改题干、选项或框。见[串联接口与字段](schema/README.md#web-串联接口)。

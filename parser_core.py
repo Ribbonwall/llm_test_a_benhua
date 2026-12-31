@@ -59,6 +59,10 @@ NOTICES = {
 }
 
 
+class ClientDisconnected(Exception):
+    """Stop the whole pipeline, not just the current provider attempt."""
+
+
 def log_path() -> Path:
     return Path(os.getenv("VLM_LOG_DIR") or "logs") / "attempts.jsonl"
 
@@ -440,7 +444,8 @@ def _elapsed(start: float) -> int:
 
 
 def parse_image(data: bytes, sample_id: str, profile: str = "full", *, raw_tex: bool = False,
-                model_override: str | None = None, effort: str | None = None, with_figures: bool = False) -> dict:
+                model_override: str | None = None, effort: str | None = None, with_figures: bool = False,
+                check_connected=None) -> dict:
     """Return an evaluation row. Invalid caller options are programming errors."""
     if not isinstance(sample_id, str) or not sample_id.strip() or profile not in PROFILES:
         raise ValueError("样本 ID 或分辨率配置无效。")
@@ -480,6 +485,8 @@ def parse_image(data: bytes, sample_id: str, profile: str = "full", *, raw_tex: 
             attempt = {**common, **unknown_usage, "attempt": number}
             meta["attempts"] = number
             error = delay = None
+            if check_connected is not None:
+                check_connected()
             try:
                 text = _transcribe(request, attempt, deadline)
                 status, questions = _validate(text, normalize=not raw_tex, with_figures=with_figures)

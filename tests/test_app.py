@@ -329,7 +329,7 @@ class AppTests(unittest.TestCase):
             self.assertEqual(path.suffix, ".png")
             return prediction(path.stem, data)
 
-        def run(*args, progress):
+        def run(*args, progress, check_connected):
             self.assertFalse(server.cpu.lock.locked())
             for event in events:
                 progress(event)
@@ -392,7 +392,7 @@ class AppTests(unittest.TestCase):
         hybrid = Mock()
         next_request = Mock()
 
-        def run(*args, progress):
+        def run(*args, progress, check_connected):
             progress({"stage": "transcribe", "order": 1, "total": 1})
             next_request()
 

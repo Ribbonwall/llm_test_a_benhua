@@ -1,12 +1,15 @@
 import hashlib
 import io
 import os
+import socket
 import unittest
 from copy import deepcopy
-from unittest.mock import call, patch
+from unittest.mock import Mock, call, patch
+from urllib.error import HTTPError
 
 from PIL import Image
 
+import app
 import enrich
 import hybrid
 import parser_core as core
@@ -30,6 +33,44 @@ def layout(data, count=2, status="review"):
     for i, q in enumerate(row["questions"]):
         q.update(stem=f"OCR{i}", bbox=[101, i * 1000 // count, 901, (i + 1) * 1000 // count], figures=[])
     return row
+
+
+class HybridDisconnectTests(unittest.TestCase):
+    def setUp(self):
+        buf = io.BytesIO()
+        Image.new("RGB", (64, 64)).save(buf, format="PNG")
+        self.data = buf.getvalue()
+        self.enterContext(patch.dict(os.environ, VLM_HYBRID_GAP_SECONDS="0"))
+        self.enterContext(patch.object(core, "_request"))
+        self.log = self.enterContext(patch.object(core, "_write_log"))
+        self.send = self.enterContext(patch.object(core, "_transcribe"))
+
+    def test_disconnect_before_first_transcription_or_enrichment_propagates(self):
+        self.send.return_value = '{"questions":[{"stem":"题干","options":[]}],"needs_review":false}'
+        for completed in (0, 1):
+            check = Mock(side_effect=[None] * completed + [core.ClientDisconnected])
+            with self.assertRaises(core.ClientDisconnected):
+                hybrid.run(self.data, layout(self.data), "base", "low", "full", True, check_connected=check)
+            self.assertEqual(self.send.call_count, completed)
+            self.assertEqual(self.log.call_count, completed)
+
+    def test_disconnect_during_429_wait_stops_retry_and_later_questions(self):
+        handler = object.__new__(app.Handler)
+        handler.response_headers = Mock()
+        handler.wfile = io.BytesIO()
+        handler.server = Mock()
+        handler.server.cpu.parse.return_value = layout(self.data)
+        client, handler.connection = socket.socketpair()
+        self.send.side_effect = HTTPError("", 429, "limited", {"Retry-After": "2"}, None)
+        with (client, handler.connection,
+              patch.object(core.time, "sleep", side_effect=lambda delay: client.close()) as sleep,
+              patch.object(hybrid, "_record", wraps=hybrid._record) as record):
+            handler.stream_hybrid(self.data, "id", ".png", "base", "low", "full", True)
+        sleep.assert_called_once_with(2)
+        self.send.assert_called_once()
+        self.log.assert_called_once()
+        self.assertEqual(self.log.call_args.args[0]["http_status"], 429)
+        record.assert_not_called()
 
 
 class HybridTests(unittest.TestCase):

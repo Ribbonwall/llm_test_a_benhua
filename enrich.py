@@ -91,7 +91,7 @@ def _validate(text: str) -> dict:
     return row
 
 
-def enrich(data: bytes, question: dict, model: str, effort: str) -> dict:
+def enrich(data: bytes, question: dict, model: str, effort: str, *, check_connected=None) -> dict:
     """Generate one answer, logging only request metadata even on failure."""
     start = time.monotonic()
     meta = {
@@ -113,12 +113,16 @@ def enrich(data: bytes, question: dict, model: str, effort: str) -> dict:
         png = core._png(data, core.PROFILES["full"])
         error = "configuration"
         request = core._request(model, png, effort=effort, instructions=INSTRUCTIONS, input_text=text)
+        if check_connected is not None:
+            check_connected()
         attempt = 1
         error = "request_error"
         response = core._transcribe(request, meta, start + core.REQUEST_BUDGET_SECONDS)
         error = "invalid_response"
         row = _validate(response)
         error = None
+    except core.ClientDisconnected:
+        raise
     except HTTPError as exc:
         meta["http_status"] = exc.code
         error = "rate_limit" if exc.code == 429 else "http_error"

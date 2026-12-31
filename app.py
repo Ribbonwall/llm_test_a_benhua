@@ -21,7 +21,7 @@ from urllib.parse import parse_qsl
 from PIL import Image
 
 import parser_core as core
-from parser_core import PROFILES, parse_image
+from parser_core import PROFILES, ClientDisconnected, parse_image
 from result_contract import _option_labels
 
 WEB = Path(__file__).with_name("web")
@@ -221,10 +221,6 @@ def enrich_args(body: bytes, efforts: dict) -> tuple:
     return data, question, model, effort
 
 
-class ClientDisconnected(Exception):
-    pass
-
-
 class Handler(BaseHTTPRequestHandler):
     timeout = 30
 
@@ -389,7 +385,8 @@ class Handler(BaseHTTPRequestHandler):
                 self.check_connected()
                 import hybrid
 
-                row = hybrid.run(data, layout_row, model, effort, profile, teach, progress=progress)
+                row = hybrid.run(data, layout_row, model, effort, profile, teach,
+                                 progress=progress, check_connected=self.check_connected)
                 progress({"stage": "done", "result": row})
             except ClientDisconnected:
                 return

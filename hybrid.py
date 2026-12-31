@@ -82,6 +82,8 @@ def _call(calls: list, stage: str, order: int, func, *args, **kwargs) -> dict:
         row = func(*args, **kwargs)
         if not isinstance(row, dict) or not isinstance(row.get("meta"), dict):
             raise ValueError
+    except core.ClientDisconnected:
+        raise
     except Exception:
         # Unexpected provider exceptions may contain private data. Record unknown usage.
         row = dict(status="error", notice="服务异常，请稍后重试。", answer="", explanation="",
@@ -92,7 +94,7 @@ def _call(calls: list, stage: str, order: int, func, *args, **kwargs) -> dict:
 
 
 def _process(page: Image.Image, questions: list, calls: list, model: str, effort: str, profile: str,
-             teach: bool, emit, gap_seconds: float) -> None:
+             teach: bool, emit, gap_seconds: float, check_connected) -> None:
     last_end = None
 
     def call(stage, order, func, *args, **kwargs):
@@ -103,6 +105,8 @@ def _process(page: Image.Image, questions: list, calls: list, model: str, effort
             if remaining > 0:
                 time.sleep(remaining)
                 emit(stage, order)  # Recheck the connection before starting another billed call.
+        if check_connected is not None:
+            kwargs["check_connected"] = check_connected
         result = _call(calls, stage, order, func, *args, **kwargs)
         last_end = time.monotonic()
         return result
@@ -157,7 +161,8 @@ def _process(page: Image.Image, questions: list, calls: list, model: str, effort
         q["enrichment"] = solution
 
 
-def run(data: bytes, layout_row: dict, model: str, effort: str, profile: str, teach: bool, *, progress=None) -> dict:
+def run(data: bytes, layout_row: dict, model: str, effort: str, profile: str, teach: bool, *,
+        progress=None, check_connected=None) -> dict:
     """Consume a completed Paddle result without holding the CPU parser lock."""
     start = time.monotonic()
     gap_seconds = _gap_seconds()
@@ -190,7 +195,7 @@ def run(data: bytes, layout_row: dict, model: str, effort: str, profile: str, te
                 _record(q, "skipped", row["notice"])
         else:
             with page:
-                _process(page, questions, calls, model, effort, profile, teach, emit, gap_seconds)
+                _process(page, questions, calls, model, effort, profile, teach, emit, gap_seconds, check_connected)
 
     meta = row["meta"] = dict(pipeline="hybrid", layout=layout, model=model, effort=effort, profile=profile,
                               gap_seconds=gap_seconds, teach=bool(teach),

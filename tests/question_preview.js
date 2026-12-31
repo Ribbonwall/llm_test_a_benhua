@@ -173,8 +173,13 @@ async function workflow() {
   assert.equal(box.style.width, '85%');
   select('#plus').onclick();
   assert.equal(box.style.height, '30%');
-  assert.match(one.textContent, /自动配图 1 · 图甲.*自动配图 2/);
   assert.equal(one.all('canvas').length, 2);
+  const manager = one.all('details')[1];
+  assert.equal(manager.className, 'figures');
+  assert.ok(!manager.open && !manager.all('canvas').length);
+  manager.open = true;
+  manager.ontoggle();
+  assert.match(one.textContent, /自动配图 1 · 图甲.*自动配图 2/);
   const slice = one.all('details')[0];
   slice.open = true;
   slice.ontoggle();
@@ -215,6 +220,9 @@ async function workflow() {
   assert.equal(select('dialog code').textContent, JSON.stringify(replay, null, 2));
   missing.open = false;
   missing.ontoggle();
+  const editor = article.all('details')[1];
+  editor.open = true;
+  editor.ontoggle();
   action('crop');
   select('#cancelCrop').onclick();
   assert.ok(select('#cropPrompt').hidden);
@@ -224,6 +232,7 @@ async function workflow() {
   assert.deepEqual(Array.from(question.figures[0].bbox), [250, 100, 750, 500]);
   assert.deepEqual(article.all('canvas')[0].drawn.slice(1), [200, 60, 400, 240, 0, 0, 400, 240]);
   assert.match(article.textContent, /手工补图 1/);
+  assert.match(question.display.stem_md, /求值\s+\{\{fig:1\}\}/);
   const calls = [];
   const answer = {status: 'review', answer: '**答**', explanation: '$x$', knowledge_points: ['代数'], meta: {cost_usd: 0.1}};
   context.fetch = async (path, init) => {
@@ -355,6 +364,7 @@ async function workflow() {
     assert.match(select('#usageTotal').textContent, /调用 0 次.*0 \/ 0.*\$0/);
     assert.doesNotMatch(select('#status').textContent, /思考强度|精简/);
   }
+  figureWorkflow();
   await hybridWorkflow();
   context.fetch = async () => ({ok: true, json: async () => ({models: [], cpu: true})});
   await context.methods();
@@ -378,6 +388,7 @@ async function hybridWorkflow() {
   })});
   await context.methods();
   assert.equal(select('#pipeline').hidden, false);
+  assert.equal(effort.value, 'high');
   assert.equal(hybrid.checked, false);
   const localRequests = [];
   context.fetch = async url => {
@@ -388,6 +399,8 @@ async function hybridWorkflow() {
   for (const local of ['paddle-layout', 'paddle-cpu']) {
     model.value = local;
     model.onchange();
+    assert.equal(context.completionSettings().model, 'gpt-6.3-astra');
+    assert.equal(context.completionSettings().effort, 'high');
     hybrid.checked = true;
     hybrid.onchange();
     assert.equal(model.value, 'gpt-6.3-astra');
@@ -411,7 +424,11 @@ async function hybridWorkflow() {
   hybrid.checked = true;
   hybrid.onchange();
   assert.equal(model.value, 'gpt-6.3-astra');
-  assert.equal(effort.value, 'ultra');
+  assert.equal(effort.value, 'high');
+  assert.ok(effort.children.some(option => option.value === 'ultra'));
+  effort.value = 'ultra';
+  effort.onchange();
+  assert.equal(context.completionSettings().effort, 'ultra');
   assert.ok(teach.checked && !teach.disabled && !select('fieldset').disabled);
   const calls = [], status = [];
   let response;
@@ -498,4 +515,81 @@ async function hybridWorkflow() {
   model.value = 'paddle-layout';
   model.onchange();
   assert.ok(!hybrid.checked && teach.disabled);
+}
+
+function figureWorkflow() {
+  const figures = [1, 2, 3, 4].map(i => ({bbox: [i * 100, 0, i * 100 + 50, 100], caption: ''}));
+  const stem = '**看图**求值', options = ['甲', '$x$'];
+  const question = {stem, options, figures, display: {source: 'vlm',
+    stem_md: '{{fig:4}}**看图**{{fig:1}} {{fig:3}}求值', options_md: ['甲', '$x$ {{fig:2}}']},
+    enrichment: {status: 'ok', answer: '乙', explanation: '见图', display: {
+      source: 'vlm', answer_md: '{{fig:2}}乙', explanation_md: '见图{{fig:2}}'}}};
+  function show(q) {
+    context.reset('', '');
+    context.render({status: 'ok', questions: [q]}, true, 'original');
+    return select('#cards').all('article')[0];
+  }
+  const article = show(question);
+  const body = article.children.find(n => n.className === 'stem');
+  const choices = article.children.find(n => n.className === 'options');
+  const positions = target => target.all('canvas').map(n => n.drawn[1]);
+  assert.deepEqual(positions(body), [320, 80, 240]);
+  assert.deepEqual(body.all('span').map(n => n.all('canvas').length), [1, 2]);
+  assert.equal(body.all('p')[0].children[0].className, 'figure-row');
+  assert.equal(body.all('strong')[0].textContent, '看图');
+  assert.equal(body.all('p')[0].children.at(-1), '求值');
+  assert.deepEqual(positions(choices.children[1]), [160]);
+  assert.equal(choices.all('math').length, 1);
+  assert.deepEqual(positions(article), [320, 80, 240, 160, 160, 160]);
+  assert.doesNotMatch(article.textContent, /\{\{fig:/);
+  assert.match(article.textContent, /AI 生成/);
+  const panel = article.all('details')[1];
+  panel.open = true;
+  panel.ontoggle();
+  const move = panel.all('select')[0];
+  assert.equal(move.value, 'middle');
+  move.value = '1';
+  move.onchange();
+  assert.ok(!question.enrichment);
+  assert.deepEqual(positions(body), [320, 240]);
+  assert.deepEqual(positions(choices), [80, 160]);
+  panel.all('button').find(n => n.className === 'remove').onclick();
+  assert.deepEqual(positions(body), [320, 240]);
+  assert.deepEqual(positions(choices), [160]);
+  assert.equal(question.display.stem_md, '{{fig:3}}**看图** {{fig:2}}求值');
+  assert.equal(question.display.options_md[1], '$x$ {{fig:1}}');
+  assert.equal(question.stem, stem);
+  assert.deepEqual(question.options, ['甲', '$x$']);
+  assert.deepEqual(JSON.parse(select('dialog code').textContent).questions[0], JSON.parse(JSON.stringify(question)));
+  panel.all('button').find(n => n.className === 'crop').onclick();
+  const photo = select('#photo');
+  photo.onpointerdown({button: 0, preventDefault() {}, pointerId: 7, clientX: 0, clientY: 70});
+  photo.onpointerup({pointerId: 7, clientX: 200, clientY: 190});
+  assert.deepEqual(positions(body), [320, 240, 200]);
+  assert.deepEqual(positions(choices), [160]);
+  for (const where of ['start', 'end']) {
+    const moveAgain = panel.all('select')[3];
+    moveAgain.value = where;
+    moveAgain.onchange();
+    assert.equal(panel.all('select')[3].value, where);
+    assert.deepEqual(positions(body), where === 'start' ? [200, 320, 240] : [320, 240, 200]);
+    assert.deepEqual(positions(choices), [160]);
+  }
+  const legacy = show({stem: '题{{fig:99}}', options: ['甲'], figures: figures.slice(0, 1),
+    enrichment: {answer: '乙', explanation: '见图'}});
+  assert.deepEqual(positions(legacy), [160]);
+  assert.match(legacy.textContent, /题\{\{fig:99\}\}/);
+  const inMath = show({stem: '$x$', options: [], figures: figures.slice(0, 1),
+    display: {source: 'paddle', stem_md: '$x{{fig:1}}$', options_md: []}});
+  assert.equal(inMath.all('math').length, 1);
+  assert.deepEqual(positions(inMath), [160]);
+  for (const stem_md of ['假文字', '题{{fig:1}}{{fig:1}}', '题{{fig:5}}', '题', null]) {
+    const invalid = show({stem: '题', options: ['甲'], figures: figures.slice(0, 1),
+      display: {source: 'vlm', stem_md, options_md: ['甲']},
+      enrichment: {answer: '乙', explanation: '见图', display: {
+        source: 'vlm', answer_md: '假文字', explanation_md: '见图{{fig:99}}'}}});
+    assert.deepEqual(positions(invalid), [160]);
+    assert.doesNotMatch(invalid.textContent, /假文字|\{\{fig:/);
+    assert.match(invalid.textContent, /题甲.*答案乙解析见图/);
+  }
 }

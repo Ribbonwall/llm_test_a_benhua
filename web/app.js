@@ -27,8 +27,13 @@ function actionButton(className, text, onClick) {
   return element;
 }
 
+function defaultEffort(name) {
+  const levels = efforts[name] || [];
+  return name === 'gpt-6.3-astra' && levels.includes('high') ? 'high' : levels.at(-1);
+}
+
 function completionSettings() {
-  if (paddleLabels.has(model.value)) return {model: defaultModel, effort: efforts[defaultModel]?.at(-1)};
+  if (paddleLabels.has(model.value)) return {model: defaultModel, effort: defaultEffort(defaultModel)};
   return {model: model.value, effort: effort.value};
 }
 
@@ -44,7 +49,7 @@ function updateControls() {
   for (const label of document.querySelectorAll('.completion-settings')) {
     label.textContent = settings.model ? `联网补全 · ${settings.model} / ${settings.effort} · 另计费` : '补全模型暂不可用';
   }
-  for (const action of document.querySelectorAll('#cards button, #questionNav button')) {
+  for (const action of document.querySelectorAll('#cards button, #cards select, #questionNav button')) {
     action.disabled = busy || (action.classList.contains('enrich') && !settings.model);
   }
 }
@@ -58,7 +63,7 @@ function resetEffort() {
     option.value = level;
     effort.append(option);
   }
-  effort.value = levels.at(-1) || '';
+  effort.value = paddle ? 'low' : defaultEffort(model.value) || '';
   updateControls();
 }
 model.onchange = () => {
@@ -179,9 +184,58 @@ function formulaPreview(tex, displayMode) {
   return span;
 }
 
+const figureMarker = /\{\{fig:([1-9]\d*)\}\}/g;
+const marker = number => `{{fig:${number}}}`;
+
+// A display field may place existing crops, never supply new content or URLs.
+function validLayout(fields, originals, figures, requireAll) {
+  if (fields.length !== originals.length) return false;
+  const seen = new Set();
+  for (const [i, field] of fields.entries()) {
+    if (typeof field !== 'string' ||
+        field.replace(figureMarker, '').replace(/\s/g, '') !== originals[i].replace(/\s/g, '')) return false;
+    if (!requireAll) seen.clear(); // Answer and explanation can each refer back to the same crop.
+    for (const [, number] of field.matchAll(figureMarker)) {
+      if (seen.has(number) || !validBox(figures[number - 1]?.bbox)) return false;
+      seen.add(number);
+    }
+  }
+  return !requireAll || seen.size === figures.length;
+}
+
+function questionLayout({stem, options, display, figures}) {
+  figures ??= [];
+  // Literal marker-like text in legacy OCR must not become a second image reference.
+  const originals = [stem, ...options].map(text => text.replace(figureMarker, '&#123;{fig:$1}}'));
+  if (['vlm', 'paddle', 'fallback'].includes(display?.source) && Array.isArray(display.options_md)) {
+    const fields = [display.stem_md, ...display.options_md];
+    if (validLayout(fields, originals, figures, true)) return fields;
+  }
+  const refs = figures.map((_, i) => marker(i + 1)).join(' ');
+  if (refs) originals[0] += `\n\n${refs}`;
+  return originals;
+}
+
+function figureRow(numbers, figures) {
+  const row = node('span', 'figure-row');
+  for (const number of numbers) {
+    const figure = figures[number - 1];
+    const label = `配图 ${number}${figure.caption ? ` · ${figure.caption}` : ''}`;
+    row.append(cropCanvas(figure.bbox, label) || `配图 ${number} 选区无效`);
+  }
+  return row;
+}
+
 // Read TeX before Markdown can consume its escapes or emphasis markers.
 function questionInline(state, silent) {
   const {src, pos, posMax} = state;
+  if (state.env.withFigures && src.startsWith('{{fig:', pos)) {
+    const group = /^\{\{fig:[1-9]\d*\}\}(?:\s*\{\{fig:[1-9]\d*\}\})*/.exec(src.slice(pos, posMax));
+    if (!group) return false;
+    if (!silent) state.push('figures', '', 0).content = group[0];
+    state.pos += group[0].length;
+    return true;
+  }
   if (src.startsWith('____', pos)) {
     let end = pos + 4;
     while (src[end] === '_') end++;
@@ -267,14 +321,19 @@ if (markdown) {
 const markdownTags = new Set(['p', 'strong', 'em', 's', 'blockquote', 'ul', 'ol', 'li',
   'table', 'thead', 'tbody', 'tr', 'th', 'td', 'h1', 'h2', 'h3', 'h4', 'h5', 'h6']);
 
-function renderQuestionText(target, text) {
+function renderQuestionText(target, text, figures) {
   let parent = target, failed = false;
   try {
-    const tokens = markdown.parse(text, {});
-    for (const token of tokens.flatMap(t => t.type === 'inline' ? t.children : t)) {
+    const source = figures ? text.replace(/(\{\{fig:\d+\}\})\s+(?=\{\{fig:)/g, '$1 ') : text;
+    const tokens = markdown.parse(source, {withFigures: !!figures}).flatMap(t => t.type === 'inline' ? t.children : t);
+    // A marker swallowed by a code fence, escape or TeX cannot safely be rendered there.
+    if (figures && tokens.filter(t => t.type === 'figures').map(t => t.content).join('').replace(/\s/g, '') !==
+        (text.match(figureMarker) || []).join('')) throw new Error('Invalid figure position');
+    for (const token of tokens) {
       if (token.hidden) continue;
       const {type, tag, content, markup} = token;
       if (type === 'text') parent.append(content);
+      else if (type === 'figures') parent.append(figureRow(Array.from(content.matchAll(figureMarker), m => m[1]), figures));
       else if (type === 'softbreak' || type === 'hardbreak') parent.append(document.createElement('br'));
       else if (type === 'math') {
         const formula = formulaPreview(content, markup === '$$');
@@ -301,7 +360,11 @@ function renderQuestionText(target, text) {
     }
     return failed;
   } catch {
-    target.textContent = text;
+    target.replaceChildren();
+    if (figures && text.match(figureMarker)) {
+      renderQuestionText(target, text.replace(figureMarker, ''));
+      target.append(figureRow(Array.from(text.matchAll(figureMarker), m => m[1]), figures));
+    } else target.textContent = text;
     return true;
   }
 }
@@ -467,49 +530,89 @@ function slicePanel(question, row, title, activate) {
 }
 
 function figurePanel(question, row, title, onEdit, activate) {
-  // Keep the API's strict {bbox, caption} figure shape intact.
+  // Keep local edit state out of the strict {bbox, caption} API payload.
   const manual = new WeakSet();
-  const panel = node('section', 'figures');
-  panel.setAttribute('aria-label', `${title}配图`);
+  const panel = node('details', 'figures'), summary = node('summary'), items = node('div', 'figure-items');
+  panel.setAttribute('aria-label', `${title}配图管理`);
   const action = actionButton('crop', '框选配图', () => {
     if (busy) return;
     activate();
     startCrop(title, action, bbox => {
+      const fields = questionLayout(question);
       const figure = {bbox, caption: ''};
       manual.add(figure);
       (question.figures ??= []).push(figure);
-      changed();
-      panel.scrollLeft = panel.scrollWidth;
+      fields[0] += `\n\n${marker(question.figures.length)}`;
+      changed(fields);
     });
   });
-  function changed() {
-    draw();
+  function changed([stem_md, ...options_md]) {
+    question.display = {stem_md, options_md, source: 'fallback'};
     onEdit();
+    draw();
     syncJson(row);
   }
+  function placement(i, fields) {
+    const select = node('select', 'figure-position');
+    select.setAttribute('aria-label', `配图 ${i + 1} 放置位置`);
+    const ref = marker(i + 1);
+    const field = fields.findIndex(text => text.includes(ref));
+    const [before, after] = fields[0].split(ref);
+    const position = field > 0 ? String(field) : !before.replace(figureMarker, '').trim() ? 'start' :
+      after?.replace(figureMarker, '').trim() ? 'middle' : 'end';
+    const choices = [['start', '题干前'], ['end', '题干后']];
+    if (position === 'middle') choices.push(['middle', '题干中（原位）']);
+    question.options.forEach((_, j) => choices.push([String(j + 1),
+      `选项 ${question.option_labels?.[j] || (j < 26 ? String.fromCharCode(65 + j) : j + 1)}`]));
+    for (const [value, label] of choices) {
+      const option = node('option', '', label);
+      option.value = value;
+      select.append(option);
+    }
+    select.value = position;
+    select.onchange = () => {
+      if (busy || select.value === position) return;
+      activate({onlyIfChanged: true});
+      fields[field] = fields[field].replace(ref, '');
+      if (select.value === 'start') fields[0] = `${ref}\n\n${fields[0]}`;
+      else fields[Number(select.value) || 0] += `\n\n${ref}`;
+      changed(fields);
+      items.querySelectorAll('select')[i]?.focus();
+    };
+    return select;
+  }
   function draw() {
-    panel.replaceChildren();
-    if (!question.figures?.length) panel.append(node('p', '', '暂无配图 · 可从原图框选'));
-    for (const [i, figure] of (question.figures || []).entries()) {
+    const figures = question.figures || [];
+    summary.textContent = `配图管理 · ${figures.length} 张 · 框选与排版`;
+    items.replaceChildren();
+    if (!panel.open) return;
+    const fields = questionLayout(question);
+    for (const [i, figure] of figures.entries()) {
       const item = node('figure');
       const source = manual.has(figure) ? '手工补图' : '自动配图';
       const label = `${source} ${i + 1}${figure.caption ? ` · ${figure.caption}` : ''}`;
       const canvas = cropCanvas(figure.bbox, label);
       const info = node('figcaption', '', label);
+      info.append(placement(i, fields));
       if (canvas) info.append(actionButton('download', '下载 PNG', () => downloadPng(canvas, `${title}-配图${i + 1}.png`, activate)));
       info.append(actionButton('remove', '删除', () => {
         if (busy) return;
         activate({onlyIfChanged: true});
-        question.figures.splice(i, 1);
-        changed();
+        figures.splice(i, 1);
+        // Only references after the removed crop change their one-based index.
+        changed(fields.map(text => text.replace(figureMarker, (ref, n) =>
+          Number(n) === i + 1 ? '' : Number(n) > i + 1 ? marker(n - 1) : ref)));
         action.focus();
       }));
       item.append(canvas || '选区无效，请重新框选', info);
-      panel.append(item);
+      items.append(item);
     }
+    for (const control of items.querySelectorAll('button, select')) control.disabled = busy;
   }
+  panel.append(summary, action, items);
+  panel.ontoggle = draw;
   draw();
-  return {panel, action};
+  return panel;
 }
 
 function base64(image) {
@@ -591,15 +694,19 @@ function billing(meta = {}) {
   ].join(' · '));
 }
 
-function generated(result, includeBilling = true) {
+function generated(result, figures = [], includeBilling = true) {
   const block = node('section', 'generated');
   block.append(node('h4', '', result.status === 'review' ? 'AI 生成 · 需要复核' : 'AI 生成 · 请核对'));
   if (result.notice) block.append(node('p', 'notice', result.notice));
   const tags = [result.subject, result.question_type].filter(Boolean);
   if (tags.length) block.append(node('p', 'tags', tags.join(' · ')));
-  for (const [label, text] of [['答案', result.answer], ['解析', result.explanation]]) {
+  const original = [result.answer || '', result.explanation || ''];
+  const display = [result.display?.answer_md, result.display?.explanation_md];
+  const valid = ['vlm', 'fallback'].includes(result.display?.source) && validLayout(display, original, figures || [], false);
+  for (const [i, label] of ['答案', '解析'].entries()) {
+    const text = valid ? display[i] : original[i];
     const content = node('div', 'solution');
-    const failed = renderQuestionText(content, text || '—');
+    const failed = renderQuestionText(content, text || '—', valid ? figures : undefined);
     block.append(node('h5', '', failed ? `${label} · 部分内容按原文显示` : label), content);
   }
   block.append(node('p', '', `考点：${result.knowledge_points?.join('、') || '—'}`),
@@ -630,7 +737,7 @@ function completionPanel(question, row, title, replay, image, activate) {
     message.textContent = `教学解析失败 · ${question.enrichment.notice || '请核对原题。'}`;
   } else if (question.enrichment) {
     // Existing charges are itemized under 本页用量, separate from new manual completions.
-    output.append(generated(question.enrichment, false));
+    output.append(generated(question.enrichment, question.figures, false));
   }
   const action = actionButton('enrich', question.enrichment ? '重新补全' : '补答案与解析', async () => {
     const settings = completionSettings();
@@ -649,7 +756,8 @@ function completionPanel(question, row, title, replay, image, activate) {
       const response = await fetch('/api/enrich', {
         method: 'POST', headers: {'Content-Type': 'application/json'},
         body: JSON.stringify({image: data, image_sha256: row.meta.image_sha256,
-          question: {question_id, order, stem, options, figures}, ...settings}),
+          question: {question_id, order, stem, options,
+            figures: (figures || []).map(({bbox, caption}) => ({bbox, caption}))}, ...settings}),
       });
       const result = await response.json();
       const failed = !response.ok || !['ok', 'review'].includes(result.status);
@@ -663,7 +771,7 @@ function completionPanel(question, row, title, replay, image, activate) {
         action.textContent = '重试补全';
         return;
       }
-      const block = generated(result);
+      const block = generated(result, question.figures);
       replaceOutput(block);
       question.enrichment = result;
       message.textContent = warning.textContent = '';
@@ -733,11 +841,8 @@ function render(row, replay, image = upload) {
     number.title = '在原图核对题框，无框时展开补框';
     const h3 = node('h3');
     h3.append(number);
-    const figures = figurePanel(question, row, title, completion.figuresChanged, activate);
-    heading.append(h3, figures.action, completion.action);
+    heading.append(h3, completion.action);
     if (!i) activate();
-    const stem = node('div', 'stem');
-    if (renderQuestionText(stem, question.stem)) previewFailed = true;
     card.append(heading, node('p', 'completion-settings'));
     if (question.transcription) {
       const {source, status, notice} = question.transcription;
@@ -745,18 +850,28 @@ function render(row, replay, image = upload) {
       card.append(node('p', status === 'ok' ? 'transcription' : 'transcription notice',
         [source === 'vlm' ? 'VLM' : 'Paddle', state, notice].filter(Boolean).join(' · ')));
     }
-    card.append(slice, figures.panel, stem);
-    if (question.options.length) {
-      const options = document.createElement('ol');
-      options.type = 'A';
-      for (const option of question.options) {
-        const li = document.createElement('li');
-        if (renderQuestionText(li, option)) previewFailed = true;
+    const stem = node('div', 'stem'), options = node('ol', 'options');
+    options.type = 'A';
+    function drawQuestion() {
+      for (const formula of card.querySelectorAll('.stem .formula, .options .formula')) formulaWidths.unobserve(formula);
+      stem.replaceChildren();
+      options.replaceChildren();
+      const [text, ...choices] = questionLayout(question);
+      if (renderQuestionText(stem, text, question.figures)) previewFailed = true;
+      for (const choice of choices) {
+        const li = node('li');
+        if (renderQuestionText(li, choice, question.figures)) previewFailed = true;
         options.append(li);
       }
-      card.append(options);
     }
-    card.append(completion.panel);
+    drawQuestion();
+    const figures = figurePanel(question, row, title, () => {
+      completion.figuresChanged();
+      drawQuestion();
+    }, activate);
+    card.append(stem);
+    if (question.options.length) card.append(options);
+    card.append(slice, figures, completion.panel);
     cards.append(card);
   }
   $('#blank').hidden = questions.length > 0;
@@ -783,7 +898,7 @@ async function select(image, id = null) {
   if (busy) return;
   lock(true);
   upload = null;
-  reset('等待录入', '识别后可查看整题切片、核对配图，按题补答案与解析。');
+  reset('等待录入', '识别后可预览图文排版，在题下管理配图、按题补答案与解析。');
   $('#action').textContent = '开始识别';
   for (const button of $('#samples').children) button.setAttribute('aria-pressed', button.textContent === id);
   if (photo.src) URL.revokeObjectURL(photo.src);

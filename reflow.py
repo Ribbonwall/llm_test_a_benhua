@@ -31,7 +31,7 @@ def _prose_lines(lines: list[str]):
         elif line in ("$$", r"\["):
             closing = "$$" if line == "$$" else r"\]"
         if (closing or not line or raw.startswith(("    ", "\t", "　　")) or _BLOCK.match(line)
-                or "{{fig:" in line or "|" in line or "\t" in line or "　　" in line or "  " in line
+                or "|" in line or "\t" in line or "　　" in line or "  " in line
                 or (line.startswith("$") and line.endswith("$"))
                 or (not _HAN.search(line) and not re.fullmatch(r"[a-zA-Z0-9_，。．、？！,.()（）%％]+", line))):
             yield ""
@@ -41,6 +41,8 @@ def _prose_lines(lines: list[str]):
 
 def _join(left: str, right: str) -> bool:
     if not left or not right or _ITEM.match(right) or left.endswith(("\\", "：", ":", "<br>", "<br/>", "<br />")):
+        return False
+    if right.startswith("{{fig:") or re.search(r"\{\{fig:\d+\}\}$", left):
         return False
     if not (_HAN.search(left) or _HAN.search(right)):
         return False

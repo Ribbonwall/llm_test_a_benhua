@@ -25,6 +25,16 @@ class ReflowTests(unittest.TestCase):
                 self.assertEqual(re.sub(r"\s", "", result), re.sub(r"\s", "", before))
                 self.assertEqual(reflow_text(result), result)
 
+    def test_display_wraps_only_stop_at_figure_edges(self):
+        for before, after in (
+            ("小\n朋友有______人．{{fig:1}}\n下文", "小朋友有______人．{{fig:1}}\n下文"),
+            ("上文\n{{fig:1}}题干中的小\n朋友", "上文\n{{fig:1}}题干中的小朋友"),
+        ):
+            with self.subTest(before=before):
+                row = {"questions": [{"display": {"stem_md": before}}]}
+                self.assertEqual(web_result(row)["questions"][0]["display"]["stem_md"], after)
+                self.assertEqual(reflow_text(after), after)
+
     def test_structural_breaks(self):
         for text in (
             "第一段\r\n \r\n第二段", "第一句。\n第二句。", "题干\n1. 第一题\n2．第二题\n③第三题",

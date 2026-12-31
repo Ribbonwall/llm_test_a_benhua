@@ -107,10 +107,9 @@ article pre { padding: .7em; }
 .formula math { font-family: 'STIX Two Math', 'Cambria Math', 'Noto Sans Math', math; math-style: normal; }
 article .options {
   display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 13rem), 1fr));
-  gap: .65em 1.2em; margin: 0 0 1.2em; padding: 0;
+  gap: .25em 1.2em; margin: 0 0 1.2em; padding: 0;
 }
-.options > li { margin: 0 0 0 1.6em; min-width: 0; }
-.options > li:has(.figure-row, table, .display) { grid-column: 1 / -1; }
+.options > li { grid-column: 1 / -1; margin: 0 0 0 1.6em; min-width: 0; line-height: 1.6; }
 .options > li:has(> p:only-child > .figure-row:only-child) { grid-column: auto; }
 li { padding-left: 6px; }
 li + li { margin-top: 6px; }

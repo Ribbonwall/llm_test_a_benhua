@@ -24,11 +24,25 @@ Web 视觉转录（`transcribe-layout-v3`）和本地 `paddle-layout` 都输出�
 
 Web v3 整题框缺失、无效或在多题页占整页面积至少 95% 时置为 `null`；无效配图项单独丢弃。两者均触发 `review`，保留可读文字和其他有效配图。题框大幅重叠、配图明显超出所属题框也会触发复核。
 
+### Web 串联接口
+
+`GET /api/methods` 返回 `hybrid: true` 时可用。`POST /api/hybrid` 的四个查询参数均必填：`profile` 为 `full` 或 `small`，`model` 和 `effort` 从 `models` 和 `efforts[model]` 选取，`teach=0` 仅转录，`teach=1` 加自动解析。请求体为图片原始字节。以下示例会联网计费：
+
+```sh
+curl -N -H 'Content-Type: image/png' --data-binary @page.png \
+  'http://127.0.0.1:8765/api/hybrid?profile=full&model=glm-5.3-flash&effort=high&teach=1'
+```
+
+响应为 UTF-8 NDJSON（`application/x-ndjson`），每行一个对象。`layout` 报告切题开始和题数，`transcribe`、`enrich` 报告逐题进度，例如 `{"stage":"transcribe","order":2,"total":3}`。只取 `stage="done"` 的 `result` 作为整页结果；收到 `stage="error"` 看 `notice`，缺 `done` 即未完成，不能只看 HTTP 200。
+
+- 有题时整页为 `review`，题序和框沿用 Paddle。每题 `transcription` 含 `source`、`status`、`notice`、`meta`：`vlm` 的 `ok` 或 `review` 更新题干、选项及标签；`paddle` 的 `skipped`（跳过）或 `fallback`（转录失败或题数不为一）保留 OCR。
+- `meta.pipeline="hybrid"`，`meta.layout` 保留本地元数据，`meta.calls` 按 `order`、`stage` 记录各次转录和自动解析，转录的 `attempt_usage` 含重试明细。任一调用的用量或费用未知，对应页级合计为 `null`。Web 另以 `usage.current` 汇入本次调用和后续手动补全，`usage.history` 存回放历史，不要与 `meta.calls` 重复累加。
+
 ### Web 逐题补全
 
-`enrichment`：独立的 AI 补全结果，含 `status`、`notice`、`answer`、`explanation`、`subject`、`question_type`、`knowledge_points`（数组）、`difficulty`、`difficulty_reason` 和 `meta`。`meta.source` 为 `ai_generated`，追踪号、耗时和费用与转录分开。`ok` 是参考解答，`review` 时答案和解析留空；补全失败不替换原结果，也不改变页面转录状态。
+`enrichment`：独立的 AI 补全结果，含 `status`、`notice`、`answer`、`explanation`、`subject`、`question_type`、`knowledge_points`（数组）、`difficulty`、`difficulty_reason` 和 `meta`。`meta.source` 为 `ai_generated`，追踪号、耗时和费用与转录分开。`ok` 是参考解答，`review` 或 `error` 时答案和解析留空；手动补全失败不替换原结果。补全不改变转录状态。
 
-补全需确认联网发送整页图和本题内容，另行计费。整题框只用于本地定位和切片，修改它不影响补全。增删配图会清除该题已有的 AI 补全结果，并从 JSON 中移除该题的 `enrichment`。`enrichment.meta.question_sha256` 对应生成时的[单题输入](../enrich.py)，不是整页图片摘要。
+串联自动解析只发送本题切片和本题内容；手动补全（含重新补全）仍需确认联网发送整页图和本题内容，另行计费。手动修改整题框不影响补全。增删配图会清除该题已有的 AI 补全结果，并从 JSON 中移除该题的 `enrichment`。`enrichment.meta.question_sha256` 对应生成时的[单题输入](../enrich.py)，不是整页图片摘要。
 
 ## 校验
 

@@ -165,11 +165,19 @@ class ParserTests(unittest.TestCase):
         self.assertNotIn("几何图", str(log))
         for record in (row["meta"], log):
             self.assertEqual(record["model"], "second-model")
-            self.assertEqual(record["prompt_version"], "transcribe-layout-v4")
+            self.assertEqual(record["prompt_version"], "transcribe-layout-v5")
             self.assertEqual(record["effort"], "high")
             self.assertEqual(record["input_tokens"], 100)
             for field in ("input_usd_per_m", "output_usd_per_m", "cost_usd"):
                 self.assertIsNone(record[field])
+
+    def test_web_prompts_merge_print_wraps_and_preserve_structure(self):
+        docs = (Path(__file__).resolve().parents[1] / "PROMPTS.md").read_text(encoding="utf-8")
+        for prompt in (core.FIGURES_INSTRUCTIONS, core.CROP_INSTRUCTIONS):
+            self.assertIn(f"```text\n{prompt}\n```", docs)
+            for rule in ("小朋友", "英文单词之间保留必要空格", "各小问、独立公式", "配图标记独立成行", "下划线数量"):
+                self.assertIn(rule, prompt)
+            self.assertNotIn("保留换行和", prompt)
 
     def test_layout_places_figures_in_stem_and_options_without_rewriting_tex(self):
         figures = [dict(bbox=[i, 10, i + 60, 80], caption="图") for i in range(0, 600, 100)]
@@ -223,7 +231,7 @@ class ParserTests(unittest.TestCase):
         self.assertEqual(q["options"], ["甲", "乙"])
         self.assertNotIn("figures", q)
         self.assertNotIn("bbox", q)
-        self.assertEqual(row["meta"]["prompt_version"], core.CROP_PROMPT_VERSION)
+        self.assertEqual(row["meta"]["prompt_version"], "transcribe-crop-v2")
         body = json.loads(self.send.call_args.args[0].data)
         self.assertEqual(body["instructions"], core.CROP_INSTRUCTIONS)
         for word in ("Paddle", "切片", "甲乙", "数值", "公式", "{{fig:N}}"):

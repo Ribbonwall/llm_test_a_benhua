@@ -15,7 +15,7 @@ Judge 建议独立存旁表，不回写预测。用 `meta.trace_id` + `meta.imag
 
 `questions[i]` 可附加以下字段，均不参与题数或有效性计算。`schema_version` 指输出协议版本，不是[提示词版本](../PROMPTS.md)。
 
-Web 视觉转录（`transcribe-layout-v4`）和本地 `paddle-layout` 都输出以下定位字段。旧版 `transcribe-figures-v2` 回放只有配图字段，没有整题框。
+Web 视觉转录（`transcribe-layout-v5`）和本地 `paddle-layout` 都输出以下定位字段。旧版 `transcribe-figures-v2` 回放只有配图字段，没有整题框。
 
 - `bbox`：整题框，包含题干、小问、选项及配图。无法可靠定位时可为 `null`。
 - `figures`：配图数组，无图用 `[]`。例如 `[{"bbox":[100,200,450,600],"caption":"几何图"}]`。每个 `bbox` 只框一幅图及其图号、图注；`caption` 为简短图类，手工框选时为空字符串。
@@ -42,7 +42,7 @@ curl -N -H 'Content-Type: image/png' --data-binary @page.png \
 
 响应为 UTF-8 NDJSON（`application/x-ndjson`），每行一个对象。`layout` 报告切题开始和题数，`transcribe`、`enrich` 报告逐题进度，例如 `{"stage":"transcribe","order":2,"total":3}`。只取 `stage="done"` 的 `result` 作为整页结果；收到 `stage="error"` 看 `notice`，缺 `done` 即未完成，不能只看 HTTP 200。
 
-- 有题时整页为 `review`，题序和框沿用 Paddle。`transcribe-crop-v1` 使用切片内相对坐标，输出页仍保存整页坐标。每题 `transcription` 含 `source`、`status`、`notice`、`meta`：`vlm` 的 `ok` 或 `review` 更新题干、选项及标签；`paddle` 的 `skipped`（跳过）或 `fallback`（转录失败或题数不为一）保留 OCR。
+- 有题时整页为 `review`，题序和框沿用 Paddle。`transcribe-crop-v2` 使用切片内相对坐标，输出页仍保存整页坐标。每题 `transcription` 含 `source`、`status`、`notice`、`meta`：`vlm` 的 `ok` 或 `review` 更新题干、选项及标签；`paddle` 的 `skipped`（跳过）或 `fallback`（转录失败或题数不为一）保留 OCR。
 - `meta.pipeline="hybrid"`，`meta.layout` 保留本地元数据，`meta.calls` 按 `order`、`stage` 记录各次转录和自动解析，转录的 `attempt_usage` 含重试明细。任一调用的用量或费用未知，对应页级合计为 `null`。Web 另以 `usage.current` 汇入本次调用和后续手动补全，`usage.history` 存回放历史，不要与 `meta.calls` 重复累加。
 
 ### Web 逐题补全

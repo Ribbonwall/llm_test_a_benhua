@@ -7,6 +7,8 @@ import io
 import json
 import os
 import re
+import select
+import socket
 import stat
 import tempfile
 import threading
@@ -219,19 +221,30 @@ def enrich_args(body: bytes, efforts: dict) -> tuple:
     return data, question, model, effort
 
 
+class ClientDisconnected(Exception):
+    pass
+
+
 class Handler(BaseHTTPRequestHandler):
     timeout = 30
 
-    def reply(self, status, data=b"", mime="application/json"):
+    def response_headers(self, status, mime, length=None):
         self.send_response(status)
         self.send_header("Content-Type", mime)
-        self.send_header("Content-Length", str(len(data)))
+        if length is None:
+            self.close_connection = True
+            self.send_header("Connection", "close")
+        else:
+            self.send_header("Content-Length", str(length))
         self.send_header("Cache-Control", "no-store")
         self.send_header("X-Content-Type-Options", "nosniff")
         self.send_header("Cross-Origin-Resource-Policy", "same-origin")
         self.send_header("Content-Security-Policy", "default-src 'self'; img-src 'self' blob:; "
                          "base-uri 'none'; frame-ancestors 'none'; object-src 'none'; form-action 'self'")
         self.end_headers()
+
+    def reply(self, status, data=b"", mime="application/json"):
+        self.response_headers(status, mime, len(data))
         self.wfile.write(data)
 
     def local(self):
@@ -254,6 +267,8 @@ class Handler(BaseHTTPRequestHandler):
                            cpu=self.server.cpu is not None, efforts=self.server.efforts)
             if self.server.cpu is not None and self.server.cpu.has_layout:
                 methods["layout"] = True
+                if models:
+                    methods["hybrid"] = True
             return self.reply(200, json.dumps(methods).encode())
         rows = self.server.replays
         if self.path == "/api/replays":
@@ -298,16 +313,21 @@ class Handler(BaseHTTPRequestHandler):
         from enrich import enrich
         return enrich(*args)
 
-    def post_parse(self, query: str):
+    def post_parse(self, query: str, *, hybrid=False):
         try:
             params = core._unique_fields(parse_qsl(query, keep_blank_values=True, strict_parsing=True,
-                                                   errors="strict", max_num_fields=3))
+                                                   errors="strict", max_num_fields=4 if hybrid else 3))
         except ValueError:
             return self.reply(400)
         profile = params.get("profile")
         model = params.get("model")
         effort = params.get("effort")
-        if set(params) == {"profile"}:
+        if hybrid:
+            teach = params.pop("teach", None)
+            if (teach not in ("0", "1") or model in CPU_MODELS
+                    or self.server.cpu is None or not self.server.cpu.has_layout):
+                return self.reply(400)
+        if not hybrid and set(params) == {"profile"}:
             if profile not in PROFILES:
                 return self.reply(404)
             if os.getenv("VLM_MODEL", "").strip() in CPU_MODELS:
@@ -330,21 +350,60 @@ class Handler(BaseHTTPRequestHandler):
         sample_id = uuid.uuid4().hex
         if model is None:
             return parse_image(data, sample_id, profile)
-        if model in CPU_MODELS:
+        if hybrid or model in CPU_MODELS:
             try:
                 suffix = image_suffix(data)
             except ValueError:
                 return self.reply(400)
+            if hybrid:
+                return self.stream_hybrid(data, sample_id, suffix, model, effort, profile, teach == "1")
             try:
                 return self.server.cpu.parse(data, sample_id, suffix, model)
             except ImportError:
                 return self.reply(503, b'{"error":"Cannot import CPU OCR dependencies; check paddle and paddleocr"}')
         return parse_image(data, sample_id, profile, model_override=model, effort=effort, with_figures=True)
 
+    def check_connected(self):
+        # A first write after a peer's FIN can still succeed. Check before starting more work.
+        try:
+            if select.select([self.connection], [], [], 0)[0] and not self.connection.recv(1, socket.MSG_PEEK):
+                raise ClientDisconnected
+        except OSError as exc:
+            raise ClientDisconnected from exc
+
+    def stream_hybrid(self, data, sample_id, suffix, model, effort, profile, teach):
+        def progress(event):
+            self.check_connected()
+            line = json.dumps(event, ensure_ascii=False, allow_nan=False).encode() + b"\n"
+            try:
+                self.wfile.write(line)
+                self.wfile.flush()
+            except OSError as exc:
+                raise ClientDisconnected from exc
+
+        try:
+            self.response_headers(200, "application/x-ndjson;charset=utf-8")
+            progress({"stage": "layout", "order": 0, "total": 0})
+            try:
+                layout_row = self.server.cpu.parse(data, sample_id, suffix, LAYOUT_MODEL)
+                self.check_connected()
+                import hybrid
+
+                row = hybrid.run(data, layout_row, model, effort, profile, teach, progress=progress)
+                progress({"stage": "done", "result": row})
+            except ClientDisconnected:
+                return
+            except Exception:
+                progress({"stage": "error", "notice": "混合解析失败，请稍后重试。"})
+        except (OSError, ClientDisconnected):
+            return
+
     def do_POST(self):
         if not self.local():
             return self.reply(403)
         route, _, query = self.path.partition("?")
+        if route == "/api/hybrid":
+            return self.post_parse(query, hybrid=True)
         try:
             if self.path == "/api/enrich":
                 result = self.post_enrich()

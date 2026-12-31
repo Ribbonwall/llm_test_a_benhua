@@ -4,6 +4,7 @@ import io
 import json
 import os
 import shutil
+import socket
 import subprocess
 import sys
 import tempfile
@@ -19,6 +20,8 @@ from PIL import Image
 
 import app
 import cpu_ocr
+
+HYBRID = "/api/hybrid?profile=full&model=gpt-6.3-astra&effort=ultra&teach=1"
 
 
 def png(color="white"):
@@ -278,6 +281,134 @@ class AppTests(unittest.TestCase):
                 self.assertEqual(self.request(path + "low", data), (500, b""))
                 self.assertFalse(transcribe.call_args.args[1].exists())
         self.parse.assert_not_called()
+
+    def test_hybrid_requires_layout_and_explicit_allowed_vlm_args(self):
+        server = self.start(model="gpt-6.3-astra", models="base")
+        data = png()
+        for cpu in (None, Mock(has_layout=False)):
+            server.cpu = cpu
+            self.assertNotIn("hybrid", json.loads(self.request("/api/methods")[1]))
+            self.assertEqual(self.request(HYBRID, data)[0], 400)
+        server.cpu = Mock(has_layout=True)
+        self.assertIs(json.loads(self.request("/api/methods")[1])["hybrid"], True)
+        for path in ("/api/hybrid", "/api/hybrid?profile=full&teach=1", HYBRID.replace("&teach=1", ""),
+                     HYBRID.replace("profile=full&", ""), HYBRID.replace("&model=gpt-6.3-astra", ""),
+                     HYBRID.replace("&effort=ultra", ""), HYBRID.replace("full", "large"),
+                     HYBRID.replace("gpt-6.3-astra", "unknown"), HYBRID.replace("gpt-6.3-astra", "base"),
+                     HYBRID.replace("teach=1", "teach="), HYBRID.replace("teach=1", "teach=true"),
+                     HYBRID.replace("teach=1", "teach=2"), HYBRID.replace("teach=1", "effort=low"),
+                     HYBRID + "&teach=0", HYBRID + "&foo=bar", HYBRID.replace("hybrid", "parse"),
+                     *(f"/api/hybrid?profile=full&model={cpu}&effort=low&teach=0" for cpu in app.CPU_MODELS)):
+            with self.subTest(path=path):
+                self.assertEqual(self.request(path, data)[0], 400)
+        self.assertEqual(self.request(HYBRID, data, Origin="https://elsewhere.invalid")[0], 403)
+        self.assertEqual(self.request(HYBRID, data, **{"Content-Type": "text/plain"})[0], 415)
+        with patch.object(app, "MAX_UPLOAD", len(data) - 1):
+            self.assertEqual(self.request(HYBRID, data)[0], 413)
+        self.assertEqual(self.request(HYBRID, b"invalid")[0], 400)
+        server.efforts.clear()
+        self.assertNotIn("hybrid", json.loads(self.request("/api/methods")[1]))
+        self.assertEqual(self.request(HYBRID, data)[0], 400)
+        server.cpu.parse.assert_not_called()
+        self.parse.assert_not_called()
+
+    def test_hybrid_streams_before_layout_and_runs_unlocked(self):
+        server = self.start(model="gpt-6.3-astra")
+        (self.root / "PP-DocLayoutV4_infer").mkdir()
+        server.cpu = app.CPUParser(self.root / "det", self.root / "rec")
+        data = png()
+        layout = Mock()
+        release = threading.Event()
+        events = [{"stage": stage, "order": 1, "total": 1} for stage in ("layout", "transcribe", "enrich")]
+        result = {"status": "review", "notice": "核对\n题目"}
+
+        def transcribe(engine, detector, path):
+            self.assertTrue(server.cpu.lock.locked())
+            self.assertTrue(release.wait(3))
+            self.assertEqual(path.read_bytes(), data)
+            self.assertEqual(path.suffix, ".png")
+            return prediction(path.stem, data)
+
+        def run(*args, progress):
+            self.assertFalse(server.cpu.lock.locked())
+            for event in events:
+                progress(event)
+            return result
+
+        layout.transcribe.side_effect = transcribe
+        hybrid = Mock()
+        hybrid.run.side_effect = run
+        with (patch.dict(sys.modules, hybrid=hybrid, layout_ocr=layout), patch.object(cpu_ocr, "load_engine")):
+            for profile, teach in (("full", True), ("small", False)):
+                path = HYBRID.replace("full", profile).replace("teach=1", f"teach={int(teach)}")
+                release.clear()
+                conn = HTTPConnection("127.0.0.1", self.port, timeout=3)
+                try:
+                    conn.request("POST", path, data, {"Content-Type": "image/png"})
+                    response = conn.getresponse()
+                    self.assertEqual(response.status, 200)
+                    self.assertEqual(response.getheader("Content-Type"), "application/x-ndjson;charset=utf-8")
+                    self.assertEqual(response.getheader("Connection"), "close")
+                    self.assertIsNone(response.getheader("Content-Length"))
+                    self.assertEqual(json.loads(response.readline()), {"stage": "layout", "order": 0, "total": 0})
+                    release.set()
+                    body = response.read()
+                    self.assertTrue(body.endswith(b"\n"))
+                    self.assertEqual(list(map(json.loads, body.splitlines())),
+                                     events + [{"stage": "done", "result": result}])
+                finally:
+                    release.set()
+                    conn.close()
+                args = hybrid.run.call_args.args
+                self.assertEqual(args, (data, ANY, "gpt-6.3-astra", "ultra", profile, teach))
+                self.assertIs(args[-1], teach)
+                self.assertEqual(args[1]["meta"]["model"], app.LAYOUT_MODEL)
+                self.assertRegex(args[1]["id"], r"^[0-9a-f]{32}$")
+        self.parse.assert_not_called()
+
+    def test_hybrid_stream_errors_are_terminal_and_sanitized(self):
+        server = self.start(model="gpt-6.3-astra")
+        server.cpu = Mock(has_layout=True)
+        hybrid = Mock()
+        with patch.dict(sys.modules, hybrid=hybrid):
+            for layout_error, run_error in ((ImportError("private"), None), (None, ConnectionError("private")),
+                                            (None, None)):
+                server.cpu.parse.side_effect = layout_error
+                hybrid.run.side_effect = run_error
+                hybrid.run.return_value = {"private": float("nan")}
+                status, body = self.request(HYBRID, png())
+                self.assertEqual(status, 200)
+                self.assertNotIn(b"private", body)
+                first, last = map(json.loads, body.splitlines())
+                self.assertEqual(first["stage"], "layout")
+                self.assertEqual(last["stage"], "error")
+                self.assertRegex(last["notice"], r"[\u4e00-\u9fff]")
+        self.assertEqual(hybrid.run.call_count, 2)
+
+    def test_hybrid_disconnect_stops_before_next_request(self):
+        handler = object.__new__(app.Handler)
+        handler.response_headers = Mock()
+        handler.server = Mock()
+        hybrid = Mock()
+        next_request = Mock()
+
+        def run(*args, progress):
+            progress({"stage": "transcribe", "order": 1, "total": 1})
+            next_request()
+
+        hybrid.run.side_effect = run
+        for during_layout in (True, False):
+            client, handler.connection = socket.socketpair()
+            with client, handler.connection, patch.dict(sys.modules, hybrid=hybrid):
+                handler.wfile = Mock()
+                if during_layout:
+                    handler.server.cpu.parse.side_effect = lambda *args: client.close()
+                else:
+                    handler.server.cpu.parse.side_effect = None
+                    handler.wfile.write.side_effect = [None, BrokenPipeError()]
+                handler.stream_hybrid(png(), "id", ".png", "base", "low", "full", True)
+                self.assertEqual(hybrid.run.call_count, int(not during_layout))
+                next_request.assert_not_called()
 
     def enrich_payload(self, data):
         return {"image": base64.b64encode(data).decode(), "image_sha256": hashlib.sha256(data).hexdigest(),

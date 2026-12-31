@@ -379,8 +379,11 @@ class ParserTests(unittest.TestCase):
             sleep.assert_called_once_with(1)
         self.assertEqual(row["status"], "ok")
         self.assertEqual(row["meta"]["attempts"], 2)
-        self.assertIsNone(row["meta"]["cost_usd"])
+        for key in ("input_tokens", "output_tokens", "cost_usd"):
+            self.assertIsNone(row["meta"][key])
         first, second = self.logs()
+        fields = ("attempt", "http_status", "input_tokens", "output_tokens", "cost_usd", "error_type", "elapsed_ms")
+        self.assertEqual(row["meta"]["attempt_usage"], [{k: log[k] for k in fields} for log in (first, second)])
         self.assertEqual(first["error_type"], "rate_limit")
         self.assertIsNone(first["cost_usd"])
         self.assertAlmostEqual(second["cost_usd"], 0.00035)
@@ -420,6 +423,7 @@ class ParserTests(unittest.TestCase):
         self.assertEqual(row["status"], "error")
         self.assertEqual(self.send.call_count, 2)
         self.assertEqual(row["meta"]["error_type"], "rate_limit")
+        self.assertEqual([a["http_status"] for a in row["meta"]["attempt_usage"]], [429, 429])
 
     def test_broken_stream_or_schema_is_not_rejection(self):
         for stream in (
@@ -437,6 +441,38 @@ class ParserTests(unittest.TestCase):
                 self.assertEqual(row["meta"]["error_type"], "invalid_response")
                 self.assertEqual(row["questions"], [])
         self.assertAlmostEqual(self.logs()[-1]["cost_usd"], 0.00035)
+        attempt, = row["meta"]["attempt_usage"]
+        self.assertEqual(attempt["error_type"], "invalid_response")
+        self.assertAlmostEqual(attempt["cost_usd"], 0.00035)
+
+    def test_exact_model_pricing_and_legacy_fallback(self):
+        self.env["VLM_PRICES_JSON"] = '{"fake-model":{"input":0,"output":2},"other":{"input":0.15,"output":0.5}}'
+        for model, expected in ((None, 0.00006), ("other", 0.00003), ("OTHER", None)):
+            self.send.return_value = response([])
+            meta = core.parse_image(self.image, "a", model_override=model)["meta"]
+            self.assertEqual(meta["cost_usd"], expected)
+            self.assertEqual(meta["attempt_usage"][0]["cost_usd"], expected)
+        self.env["VLM_PRICES_JSON"] = '{"other":{"input":1,"output":1}}'
+        self.send.return_value = response([])
+        self.assertAlmostEqual(core.parse_image(self.image, "a")["meta"]["cost_usd"], 0.00035)
+
+    def test_invalid_prices_never_override_inference_or_expose_configuration(self):
+        invalid = ["private-price", "[]", "[" * 2000 + "]" * 2000, '{"fake-model":{"input":1}}',
+                   '{"fake-model":{"input":1,"output":2,"input":3}}',
+                   '{"fake-model":{"input":1,"output":2},"fake-model":{"input":3,"output":4}}']
+        for value in ("true", "-1", "null", '"private-price"', "NaN", "Infinity", "1e999", "1e-999", "9" * 5000):
+            invalid.append('{"fake-model":{"input":' + value + ',"output":1}}')
+        for raw in invalid:
+            with self.subTest(raw=raw[:60]):
+                self.env["VLM_PRICES_JSON"] = raw
+                self.send.return_value = response([{"stem": "题", "options": []}])
+                row = core.parse_image(self.image, "a")
+                self.assertEqual(row["status"], "ok")
+                for record in (row["meta"], self.logs()[-1]):
+                    self.assertEqual(record["input_tokens"], 100)
+                    for field in ("input_usd_per_m", "output_usd_per_m", "cost_usd"):
+                        self.assertIsNone(record[field])
+                    self.assertNotIn("private-price", str(record))
 
     def test_missing_usage_or_price(self):
         self.send.side_effect = [response([], usage=False), response([])]
@@ -454,6 +490,7 @@ class ParserTests(unittest.TestCase):
             row = core.parse_image(data, "a")
             self.assertEqual(row["meta"]["error_type"], reason)
             self.assertEqual(row["meta"]["attempts"], 0)
+            self.assertEqual(row["meta"]["attempt_usage"], [])
         del self.env["VLM_MODEL"]
         row = core.parse_image(self.image, "a")
         self.assertEqual(row["status"], "error")

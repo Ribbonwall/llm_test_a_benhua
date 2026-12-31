@@ -11,6 +11,7 @@ import stat
 import time
 import uuid
 from datetime import datetime, timezone
+from decimal import Decimal, InvalidOperation
 from http.client import HTTPException
 from pathlib import Path
 from urllib.error import HTTPError, URLError
@@ -373,12 +374,50 @@ def _validate(text: str, *, normalize: bool = True, with_figures: bool = False) 
     return ("review" if review else "ok"), questions
 
 
+def _price(value: Decimal) -> float:
+    if not isinstance(value, Decimal) or not value.is_finite() or value < 0:
+        raise ValueError
+    rate = float(value)
+    if not math.isfinite(rate) or (rate == 0 and value != 0):
+        raise ValueError
+    return rate
+
+
 def _rate(side: str) -> float | None:
     try:
-        rate = float(os.environ[f"VLM_{side}_USD_PER_M"])
-        return rate if math.isfinite(rate) and rate >= 0 else None
-    except (KeyError, ValueError):
+        raw = os.environ[f"VLM_{side}_USD_PER_M"]
+        if not isinstance(raw, str) or "_" in raw:
+            return None
+        return _price(Decimal(raw))
+    except (KeyError, ValueError, InvalidOperation, OverflowError):
         return None
+
+
+def _pricing(model: str) -> dict:
+    unknown = {"input_usd_per_m": None, "output_usd_per_m": None}
+    if not model:
+        return unknown
+    raw = os.getenv("VLM_PRICES_JSON")
+    if raw is not None:
+        try:
+            prices = json.loads(raw, object_pairs_hook=_unique_fields, parse_int=Decimal, parse_float=Decimal)
+            if not isinstance(prices, dict):
+                return unknown
+            selected = None
+            for name, pair in prices.items():
+                if not name or name != name.strip() or not isinstance(pair, dict) or set(pair) != {"input", "output"}:
+                    return unknown
+                rates = {f"{side}_usd_per_m": _price(value) for side, value in pair.items()}
+                if name == model:
+                    selected = rates
+            if selected is not None:
+                return selected
+        except (TypeError, ValueError, InvalidOperation, OverflowError, RecursionError):
+            # Never substitute legacy rates for an ambiguous override or log its contents.
+            return unknown
+    if model == os.getenv("VLM_MODEL", "").strip():
+        return {"input_usd_per_m": _rate("INPUT"), "output_usd_per_m": _rate("OUTPUT")}
+    return unknown
 
 
 def _cost(usage: dict) -> float | None:
@@ -417,11 +456,10 @@ def parse_image(data: bytes, sample_id: str, profile: str = "full", *, raw_tex: 
         "image_sha256": hashlib.sha256(data).hexdigest(),
         "prompt_version": FIGURES_PROMPT_VERSION if with_figures else PROMPT_VERSION,
         "normalize_tex": not raw_tex, "http_status": None, "timeout_reason": None,
-        "input_usd_per_m": _rate("INPUT") if model == base_model else None,
-        "output_usd_per_m": _rate("OUTPUT") if model == base_model else None,
+        **_pricing(model),
     }
     unknown_usage = {"input_tokens": None, "output_tokens": None, "cost_usd": None}
-    meta = {**common, **unknown_usage, "attempts": 0, "log_written": True}
+    meta = {**common, **unknown_usage, "attempts": 0, "attempt_usage": [], "log_written": True}
     status, questions = "error", []
     error = "invalid_image"
     try:
@@ -465,6 +503,9 @@ def parse_image(data: bytes, sample_id: str, profile: str = "full", *, raw_tex: 
             except Exception:
                 error = "request_error"
             attempt.update(status=status, error_type=error, elapsed_ms=_elapsed(begin), cost_usd=_cost(attempt))
+            meta["attempt_usage"].append({field: attempt[field] for field in (
+                "attempt", "http_status", "input_tokens", "output_tokens", "cost_usd", "error_type", "elapsed_ms",
+            )})
             meta["log_written"] &= _write_log(attempt)
             # A 429 has no confirmed usage. Do not present the retry alone as the total.
             if delay is not None:

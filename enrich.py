@@ -2,7 +2,6 @@
 
 import hashlib
 import json
-import os
 import time
 import unicodedata
 import uuid
@@ -95,13 +94,11 @@ def _validate(text: str) -> dict:
 def enrich(data: bytes, question: dict, model: str, effort: str) -> dict:
     """Generate one answer, logging only request metadata even on failure."""
     start = time.monotonic()
-    priced = bool(model) and model == os.getenv("VLM_MODEL")
     meta = {
         "trace_id": uuid.uuid4().hex, "source": "ai_generated", "prompt_version": PROMPT_VERSION,
         "model": model, "effort": effort, "image_sha256": hashlib.sha256(data).hexdigest(),
         "question_sha256": None, "http_status": None, "input_tokens": None, "output_tokens": None,
-        "input_usd_per_m": core._rate("INPUT") if priced else None,
-        "output_usd_per_m": core._rate("OUTPUT") if priced else None,
+        **core._pricing(model),
     }
     row = {
         "status": "error", "notice": "未能生成解答，请检查题图和题目后重试。", "answer": "", "explanation": "",
@@ -136,6 +133,6 @@ def enrich(data: bytes, question: dict, model: str, effort: str) -> dict:
     except Exception:
         # Keep only the stage: exceptions may contain credentials, input or model output.
         pass
-    meta.update(elapsed_ms=core._elapsed(start), error_type=error, cost_usd=core._cost(meta))
+    meta.update(attempts=attempt, elapsed_ms=core._elapsed(start), error_type=error, cost_usd=core._cost(meta))
     meta["log_written"] = core._write_log({**meta, "attempt": attempt, "status": row["status"]})
     return {**row, "meta": meta}

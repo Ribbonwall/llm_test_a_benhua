@@ -64,6 +64,7 @@ class EnrichTests(unittest.TestCase):
         self.assertNotIn(QUESTION["stem"], kwargs["instructions"])
         log, = self.logs()
         self.assertTrue(meta["log_written"])
+        self.assertEqual(meta["attempts"], 1)
         self.assertEqual(log["trace_id"], meta["trace_id"])
         for record in (meta, log):
             self.assertEqual(record["source"], "ai_generated")
@@ -77,6 +78,20 @@ class EnrichTests(unittest.TestCase):
             self.assertIsNone(record["error_type"])
             for private in (QUESTION["question_id"], QUESTION["stem"], "私有图注", SOLUTION["answer"], SOLUTION["explanation"]):
                 self.assertNotIn(private, str(record))
+
+    def test_model_pricing_including_invalid_configuration(self):
+        def respond(request, attempt, deadline):
+            attempt.update(input_tokens=100, output_tokens=30)
+            return json.dumps(SOLUTION)
+
+        self.transcribe.side_effect = respond
+        for raw, cost in (('{"other":{"input":1,"output":5}}', 0.00025), ("private-rate", None)):
+            os.environ["VLM_PRICES_JSON"] = raw
+            row = enrich.enrich(self.data, QUESTION, "other", "high")
+            self.assertEqual(row["status"], "ok")
+            for record in (row["meta"], self.logs()[-1]):
+                self.assertEqual(record["cost_usd"], cost)
+                self.assertNotIn("private-rate", str(record))
 
     def test_original_whitespace_normalized_before_request(self):
         question = dict(QUESTION, stem="题干\t如下：\r\n$$\r\nx_1\r\n$$", options=["甲\t乙\r\n丙"],
@@ -174,6 +189,7 @@ class EnrichTests(unittest.TestCase):
             mock.side_effect = None
             self.assertEqual(row["status"], "error")
             self.assertEqual(row["meta"]["error_type"], expected)
+            self.assertEqual(row["meta"]["attempts"], 0 if mock is self.request else 1)
             self.assertNotIn(private, str(row))
         logs = self.logs()
         self.assertEqual(len(logs), 4)

@@ -153,6 +153,7 @@ class ParserTests(unittest.TestCase):
         self.assertEqual(second["figures"], figures)
         self.assertEqual(second["stem"], "$x^2$")
         self.assertEqual(second["options"], ["甲", "乙"])
+        self.assertEqual(second["display"], dict(stem_md="$x^2$", options_md=["甲", "乙"], source="fallback"))
         body = json.loads(self.send.call_args.args[0].data)
         self.assertEqual(body["model"], "second-model")
         self.assertEqual(body["reasoning"], {"effort": "high"})
@@ -164,15 +165,88 @@ class ParserTests(unittest.TestCase):
         self.assertNotIn("几何图", str(log))
         for record in (row["meta"], log):
             self.assertEqual(record["model"], "second-model")
-            self.assertEqual(record["prompt_version"], "transcribe-layout-v3")
+            self.assertEqual(record["prompt_version"], "transcribe-layout-v4")
             self.assertEqual(record["effort"], "high")
             self.assertEqual(record["input_tokens"], 100)
             for field in ("input_usd_per_m", "output_usd_per_m", "cost_usd"):
                 self.assertIsNone(record[field])
 
+    def test_layout_places_figures_in_stem_and_options_without_rewriting_tex(self):
+        figures = [dict(bbox=[i, 10, i + 60, 80], caption="图") for i in range(0, 600, 100)]
+        stem = "{{fig:2}}题干\n" + r"$\frac{{x_1}}{{y^2}}${{fig:1}}{{fig:3}}后文{{fig:6}}"
+        options = [r"$\sqrt{x_1}${{fig:4}}项", "{{fig:5}}"]
+        self.send.return_value = response([dict(stem=stem, options=["A. " + options[0], "B. " + options[1]],
+                                                figures=figures, bbox=[0, 0, 1000, 1000])])
+        row = core.parse_image(self.image, "a", with_figures=True)
+        validate_result(row)
+        self.assertEqual(row["status"], "ok")
+        self.assertFalse(row["meta"]["normalize_tex"])
+        q, = row["questions"]
+        self.assertEqual(q["figures"], figures)
+        self.assertEqual(q["stem"], "题干\n" + r"$\frac{{x_1}}{{y^2}}$后文")
+        self.assertEqual(q["options"], [r"$\sqrt{x_1}$项", "B"])
+        self.assertEqual(q["display"], dict(stem_md=stem, options_md=[options[0], "B" + options[1]], source="vlm"))
+        self.assertIn("{{fig:1}}{{fig:2}}", json.loads(self.send.call_args.args[0].data)["instructions"])
+
+    def test_layout_bad_markers_never_reassign_a_surviving_crop(self):
+        figure = dict(bbox=[10, 20, 80, 90], caption="图")
+        for refs, figs in [(["", ""], [figure]), (["1", "1"], [figure]), (["2", ""], [figure]),
+                           (["1", ""], [{}, figure]), (["1", "2"], [{}, figure]), (["1", ""], []),
+                           (["0", ""], [figure]), (["-2", ""], [figure]), (["N", ""], [figure])]:
+            with self.subTest(refs=refs, figures=figs):
+                first, second = ["{{fig:%s}}" % ref if ref else "" for ref in refs]
+                self.send.return_value = response([dict(stem="求" + first + "$x_1$", options=["甲" + second],
+                                                        figures=figs, bbox=[0, 0, 1000, 1000])])
+                row = core.parse_image(self.image, "a", with_figures=True)
+                self.assertEqual(row["status"], "review" if {} in figs else "ok")
+                q, = row["questions"]
+                self.assertEqual(q["figures"], [figure] if figs else [])
+                self.assertEqual((q["stem"], q["options"]), ("求$x_1$", ["甲"]))
+                self.assertEqual(q["display"], dict(stem_md="求$x_1$", options_md=["甲"], source="fallback"))
+
+    def test_crop_broken_or_duplicate_indices_preserve_text_not_positions(self):
+        boxes = [dict(index=1, bbox=[1, 2, 10, 20]), dict(index=2, bbox=[20, 2, 30, 20])]
+        for refs in ("{{fig:1}}{{fig:1}}", "{{fig:1}}{{fig:2}", "{{fig:01}}{{fig:2}}"):
+            self.send.return_value = response([dict(stem="题" + refs + r"$x^2$" + "\n答案：___", options=[])])
+            row = core.parse_image(self.image, "a", crop_figures=boxes)
+            self.assertEqual(row["status"], "ok")
+            q, = row["questions"]
+            self.assertEqual(q["stem"], "题$x^2$\n答案：___")
+            self.assertEqual(q["display"], dict(stem_md=q["stem"], options_md=[], source="fallback"))
+
+    def test_crop_prompt_only_sends_local_boxes_and_rejects_unsafe_inputs(self):
+        box = [10, 20.5, 100, 300]
+        self.send.return_value = response([dict(stem="求$x^2$", options=["甲{{fig:1}}", "乙"])])
+        row = core.parse_image(self.image, "a", crop_figures=[dict(index=1, bbox=box, caption="private OCR")])
+        q, = row["questions"]
+        self.assertEqual(q["display"], dict(stem_md="求$x^2$", options_md=["甲{{fig:1}}", "乙"], source="vlm"))
+        self.assertEqual(q["options"], ["甲", "乙"])
+        self.assertNotIn("figures", q)
+        self.assertNotIn("bbox", q)
+        self.assertEqual(row["meta"]["prompt_version"], core.CROP_PROMPT_VERSION)
+        body = json.loads(self.send.call_args.args[0].data)
+        self.assertEqual(body["instructions"], core.CROP_INSTRUCTIONS)
+        for word in ("Paddle", "切片", "甲乙", "数值", "公式", "{{fig:N}}"):
+            self.assertIn(word, body["instructions"])
+        text = body["input"][0]["content"][0]["text"]
+        self.assertEqual(json.loads(text.removeprefix(core.CROP_INPUT_TEXT)), [dict(index=1, bbox=box)])
+        for args in (dict(with_figures=True, crop_figures=[]), dict(crop_figures=[dict(index=2, bbox=box)]),
+                     dict(crop_figures=[dict(index=1, bbox=[0, 0, 1001, 30])])):
+            with self.assertRaises(ValueError):
+                core.parse_image(self.image, "a", **args)
+        self.send.assert_called_once()
+
+    def test_crop_rejects_external_images_and_solution_sections(self):
+        for extra in ("![图](https://example.invalid/)", "data:image/png;base64,AA==", "\n答案：A", "\n【解析】计算"):
+            self.send.return_value = response([dict(stem="题" + extra, options=[])])
+            row = core.parse_image(self.image, "a", crop_figures=[])
+            self.assertEqual(row["meta"]["error_type"], "invalid_response")
+            self.assertEqual(row["questions"], [])
+
     def test_same_model_override_retains_rates_and_legacy_prompt(self):
         self.send.return_value = response([{"stem": "题", "options": []}])
         row = core.parse_image(self.image, "a", model_override="fake-model", effort="medium")
+        self.assertNotIn("display", row["questions"][0])
         self.assertNotIn("figures", row["questions"][0])
         self.assertNotIn("bbox", row["questions"][0])
         body = json.loads(self.send.call_args.args[0].data)
@@ -267,7 +341,7 @@ class ParserTests(unittest.TestCase):
                 self.assertEqual(row["status"], "review")
                 self.assertIn("配图", row["notice"])
                 question, = row["questions"]
-                self.assertEqual(question["stem"], "$O_{a}$")
+                self.assertEqual(question["stem"], "$O_a$")
                 self.assertEqual(question["options"], ["甲"])
                 self.assertEqual(question["figures"], [valid] if fields.get("figures") else [])
         self.assertTrue(all(log["status"] == "review" for log in self.logs()))

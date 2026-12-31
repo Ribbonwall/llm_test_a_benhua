@@ -45,6 +45,43 @@ class HybridDisconnectTests(unittest.TestCase):
         self.log = self.enterContext(patch.object(core, "_write_log"))
         self.send = self.enterContext(patch.object(core, "_transcribe"))
 
+    def test_crop_without_teaching_uses_current_display_and_preserves_cpu_on_failure(self):
+        row = layout(self.data)
+        for q in row["questions"]:
+            q["display"] = dict(stem_md=q["stem"], options_md=q["options"], source="paddle")
+        row["questions"][0]["figures"] = [dict(bbox=[200, 10, 400, 120], caption="private"),
+                                          dict(bbox=[410, 10, 600, 120], caption="private")]
+        self.send.side_effect = ['{"questions":[{"stem":"前{{fig:2}}后","options":["甲{{fig:1}}","乙"]}],'
+                                 '"needs_review":false}', 'invalid']
+        with patch.object(enrich, "enrich") as solve:
+            out = hybrid.run(self.data, row, "base", "low", "full", False)
+        solve.assert_not_called()
+        first, second = out["questions"]
+        self.assertEqual(first["figures"], row["questions"][0]["figures"])
+        self.assertEqual((first["stem"], first["options"]), ("前后", ["甲", "乙"]))
+        self.assertEqual(first["display"], dict(stem_md="前{{fig:2}}后", options_md=["甲{{fig:1}}", "乙"], source="vlm"))
+        self.assertEqual(second["display"], row["questions"][1]["display"])
+        self.assertEqual(second["transcription"]["status"], "fallback")
+        for item in out["meta"]["calls"]:
+            self.assertEqual(item["prompt_version"], core.CROP_PROMPT_VERSION)
+        self.assertNotIn("private", str(core._request.call_args_list))
+        self.assertNotIn("OCR", str(core._request.call_args_list))
+
+    def test_missing_markers_do_not_block_teaching_or_reuse_cpu_display(self):
+        row = layout(self.data, 1)
+        q, = row["questions"]
+        q["display"] = dict(stem_md="OCR0{{fig:1}}", options_md=q["options"], source="paddle")
+        q["figures"] = [dict(bbox=[200, 10, 400, 120], caption="图")]
+        self.send.return_value = '{"questions":[{"stem":"求$x_1$","options":[]}],"needs_review":false}'
+        with patch.object(enrich, "enrich", return_value=dict(status="ok", meta={})) as solve:
+            out = hybrid.run(self.data, row, "base", "low", "full", True)
+        item, = out["questions"]
+        self.assertEqual(item["display"], dict(stem_md="求$x_1$", options_md=[], source="fallback"))
+        target = solve.call_args.args[1]
+        self.assertEqual(target["stem"], "求$x_1$")
+        self.assertEqual(target["options"], [])
+        self.assertNotIn("display", target)
+
     def test_disconnect_before_first_transcription_or_enrichment_propagates(self):
         self.send.return_value = '{"questions":[{"stem":"题干","options":[]}],"needs_review":false}'
         for completed in (0, 1):
@@ -126,13 +163,17 @@ class HybridTests(unittest.TestCase):
             self.assertEqual(q["transcription"]["source"], "vlm")
             self.assertEqual(q["enrichment"]["answer"], "答")
             call = self.parse.call_args_list[i]
-            self.assertEqual(call.kwargs, dict(model_override="chosen", effort="low", profile="small", with_figures=False))
+            frames = [dict(index=1, bbox=[10600 / 83, 200, 72400 / 83, 800])] if i else []
+            self.assertEqual(call.kwargs, dict(model_override="chosen", effort="low", profile="small",
+                                               with_figures=False, crop_figures=frames))
+            self.assertEqual(q["display"], core.fallback_display(q))
             png, target, model, effort = self.solve.call_args_list[i].args
             self.assertEqual((png, model, effort), (call.args[0], "chosen", "low"))
             with Image.open(io.BytesIO(png)) as crop:
                 self.assertEqual((crop.format, crop.size), ("PNG", (83, 51)))
                 self.assertFalse(crop.getexif())
                 self.assertEqual(crop.getcolors(), [(83 * 51, (0, 0, 255) if i else (255, 0, 0))])
+            self.assertNotIn("display", target)
             self.assertEqual(target["order"], 1)
             self.assertEqual(target["stem"], r"求 $\frac{1}{2}$")
             self.assertNotIn("OCR", str(target))
@@ -186,6 +227,7 @@ class HybridTests(unittest.TestCase):
             q["figures"] = [dict(bbox=box)]
         out = self.process(row)
         for q in out["questions"]:
+            self.assertEqual(q["display"], core.fallback_display(q))
             self.assertIn("跳过解析", q["transcription"]["notice"])
             self.assertEqual(q["transcription"]["status"], "ok")
         self.process(layout(self.data, 12), teach=False)

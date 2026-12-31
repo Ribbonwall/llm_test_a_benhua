@@ -132,8 +132,15 @@ def _process(page: Image.Image, questions: list, calls: list, model: str, effort
         except (OSError, ValueError):
             _record(q, "skipped", "切片生成失败，已保留本地 OCR，请复核。")
             continue
+        try:
+            target = _target(q, page.size, bounds)
+        except ValueError:
+            target = None
+        crop_figures = [] if target is None else [
+            dict(index=n, bbox=figure["bbox"]) for n, figure in enumerate(target["figures"], 1)
+        ]
         row = call("transcribe", order, core.parse_image, png, q["question_id"], profile=profile,
-                   model_override=model, effort=effort, with_figures=False)
+                   model_override=model, effort=effort, with_figures=False, crop_figures=crop_figures)
         try:
             validate_result(row)
             item, = row["questions"]
@@ -145,14 +152,15 @@ def _process(page: Image.Image, questions: list, calls: list, model: str, effort
             continue
         for field in ("stem", "options", "option_labels"):
             q[field] = item[field]
+        display = item.get("display") if target is not None else None
+        q["display"] = display or core.fallback_display(q)
         _record(q, row["status"], row["notice"], row["meta"])
         if not teach or row["status"] != "ok":
             continue
-        try:
-            target = _target(q, page.size, bounds)
-        except ValueError:
+        if target is None:
             q["transcription"]["notice"] += "配图框无效或越界，已跳过解析，请复核。"
             continue
+        target.update(stem=q["stem"], options=q["options"].copy())
         solution = call("enrich", order, enrich.enrich, png, target, model, effort)
         if solution.get("status") != "ok":
             solution["answer"] = solution["explanation"] = ""

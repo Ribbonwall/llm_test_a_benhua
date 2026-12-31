@@ -41,7 +41,8 @@ function select(selector) {
 }
 const context = {
   MathMLElement: class {},
-  URLSearchParams,
+  URLSearchParams, TextDecoder,
+  matchMedia: () => ({matches: false}),
   URL: {
     createObjectURL(blob) { assert.equal(blob.type, 'image/png'); return 'blob:stub'; },
     revokeObjectURL() {},
@@ -73,7 +74,7 @@ const row = {status: 'ok', questions: [{
   stem: '# 标题\n**看** *这里*\n`$code$`\n\n> * $\\sqrt{2}$\n\n3. 继续',
   options: ['**一** $a_1$$b_2$', '*二* $$\\frac{1}{2}$$', '- 3', '+ 3'],
 }]};
-const json = JSON.stringify(row, null, 2);
+const json = JSON.stringify({...row, usage: {history: [{stage: 'parse', status: 'ok'}], current: []}}, null, 2);
 context.render(row, true);
 const card = select('#cards').all('article')[0];
 const stem = card.children.find(n => n.className === 'stem');
@@ -128,6 +129,7 @@ assert.equal(preview(invalid, true).textContent, invalid);
 async function workflow() {
   await context.methods();
   const model = select('#model'), effort = select('#effort');
+  assert.equal(select('#pipeline').hidden, true);
   assert.equal(model.value, 'gpt');
   assert.equal(model.children.at(-1).value, 'paddle-cpu');
   assert.match(model.children.at(-1).textContent, /文字基线/);
@@ -155,9 +157,12 @@ async function workflow() {
   const first = {question_id: 'existing', order: 1, stem: '题一', options: [], bbox: [100, 100, 950, 400],
     figures: [{bbox: [110, 110, 230, 240], caption: '图甲'}, {bbox: [310, 120, 450, 260], caption: ''}]};
   const question = {stem: '求值', options: []};
-  const replay = {id: 'old', status: 'ok', questions: [first, question], meta: {image_sha256: 'digest'}};
+  const replay = {id: 'old', status: 'ok', questions: [first, question],
+    meta: {image_sha256: 'digest', cost_usd: 1.2, input_tokens: 5, output_tokens: 7}};
   context.render(replay, true, 'original');
   assert.doesNotMatch(select('#status').textContent, /思考强度|ultra|low/);
+  assert.match(select('#usageHistory').textContent, /回放历史.*5 \/ 7.*\$1.2/);
+  assert.match(select('#usageTotal').textContent, /本次新增.*调用 0 次/);
   assert.equal(first.question_id, 'existing');
   const [one, article] = select('#cards').all('article');
   assert.equal(nav.children.length, 2);
@@ -227,7 +232,8 @@ async function workflow() {
       return {ok: true, json: async () => ({status: 'ok', questions: [], meta: {effort: 'medium'}})};
     }
     if (calls.length === 4) throw new Error('offline');
-    return {ok: true, json: async () => calls.length !== 2 ? answer : {status: 'error', notice: '失败'}};
+    return {ok: true, json: async () => calls.length !== 2 ? answer :
+      {status: 'error', notice: '失败', meta: {cost_usd: 0.02, input_tokens: 5, output_tokens: null}}};
   };
   nav.children[0].onclick();
   article.scrolled = false;
@@ -248,7 +254,7 @@ async function workflow() {
   assert.deepEqual(JSON.parse(calls[0][1].body), {image: 'original', image_sha256: 'digest', model: 'gpt', effort: 'ultra',
     question: {question_id: 'old#2', order: 2, stem: '求值', options: [], figures: [{bbox: [250, 100, 750, 500], caption: ''}]}});
   assert.equal(article.all('math').length, 1);
-  assert.match(article.textContent, /补全费用 \$0.1/);
+  assert.match(article.textContent, /补全费用.*\$0.1/);
   missing.open = true;
   missing.ontoggle();
   action('slice-edit');
@@ -267,6 +273,9 @@ async function workflow() {
   assert.equal(frame.scrollTop, 70);
   assert.equal(question.enrichment, answer);
   assert.match(article.textContent, /重试补全/);
+  assert.match(select('#usageTotal').textContent, /调用 2 次.*5（部分未知） \/ 未知.*\$0.12/);
+  assert.match(select('#usageItems').textContent, /第 2 题 · 手动补全 · 失败/);
+  assert.equal(JSON.parse(select('dialog code').textContent).usage.current[1].cost_usd, 0.02);
   nav.children[0].onclick();
   action('remove');
   assert.equal(box.style.top, '0%');
@@ -291,6 +300,9 @@ async function workflow() {
   photo.onpointerup({pointerId: 2, clientX: 0, clientY: 70});
   assert.equal(question.figures.length, 1);
   assertCleared();
+  assert.equal(replay.usage.current.length, 3);
+  assert.match(select('#usageTotal').textContent, /调用 3 次.*\$0.22/);
+  assert.match(select('#usageHistory').textContent, /\$1.2/);
   model.value = 'glm';
   model.onchange();
   assert.equal(effort.disabled, false);
@@ -303,6 +315,9 @@ async function workflow() {
   assert.equal(JSON.parse(calls.at(-1)[1].body).effort, 'low');
   assert.match(article.textContent, /请重新补全/);
   assert.doesNotMatch(article.textContent, /已保留原结果/);
+  assert.match(article.textContent, /未收到用量/);
+  assert.match(select('#usageTotal').textContent, /调用 3 次（部分未知）.*\$0.22（部分未知）/);
+  assert.equal(JSON.parse(select('dialog code').textContent).usage.current.at(-1).unconfirmed, true);
   select('#parse').elements = {profile: {value: 'small'}};
   vm.runInNewContext('upload = "image"', context);
   await select('#parse').onsubmit({preventDefault() {}});
@@ -310,6 +325,8 @@ async function workflow() {
   assert.equal(calls.at(-1)[1].body, 'image');
   assert.equal(select('#cards').children.length, 0);
   assert.match(select('#status').textContent, /思考强度 medium/);
+  assert.match(select('#usageTotal').textContent, /调用 1 次.*未知 \/ 未知.*USD 未知/);
+  assert.equal(select('#usageHistory').hidden, true);
   assert.equal(effort.value, 'low');
   model.value = 'gpt';
   model.onchange();
@@ -335,8 +352,10 @@ async function workflow() {
       meta: {model: 'paddle-layout', profile: 'small', effort: 'low'}});
     assert.ok(box.hidden && nav.hidden);
     assert.match(select('#cards').textContent, /暂无题框/);
+    assert.match(select('#usageTotal').textContent, /调用 0 次.*0 \/ 0.*\$0/);
     assert.doesNotMatch(select('#status').textContent, /思考强度|精简/);
   }
+  await hybridWorkflow();
   context.fetch = async () => ({ok: true, json: async () => ({models: [], cpu: true})});
   await context.methods();
   assert.deepEqual(model.children.map(option => option.value), ['paddle-cpu']);
@@ -348,3 +367,108 @@ workflow().then(() => {
   vm.runInNewContext('markdown.parse = () => { throw new Error() }', context);
   assert.equal(preview('**保留** <b>', true).textContent, '**保留** <b>');
 }).catch(error => { console.error(error); process.exitCode = 1; });
+
+async function hybridWorkflow() {
+  const model = select('#model'), effort = select('#effort'), hybrid = select('#hybrid'), teach = select('#teach');
+  const form = select('#parse'), submit = () => form.onsubmit({preventDefault() {}});
+  form.elements.profile.value = 'full';
+  context.fetch = async () => ({ok: true, json: async () => ({
+    layout: true, hybrid: true, default_model: 'gpt-6.3-astra', models: ['glm', 'gpt-6.3-astra'],
+    efforts: {glm: ['low', 'high'], 'gpt-6.3-astra': ['high', 'ultra']},
+  })});
+  await context.methods();
+  assert.equal(select('#pipeline').hidden, false);
+  assert.equal(hybrid.checked, false);
+  model.value = 'paddle-layout';
+  model.onchange();
+  hybrid.checked = true;
+  hybrid.onchange();
+  assert.equal(model.value, 'gpt-6.3-astra');
+  assert.equal(effort.value, 'ultra');
+  assert.ok(teach.checked && !teach.disabled && !select('fieldset').disabled);
+  const calls = [], status = [];
+  let response;
+  context.fetch = async (url, init) => { calls.push({url, init: {...init}}); return response; };
+  context.confirm = text => {
+    assert.match(text, /最多 12 题.*切片.*整张原图.*转录.*计费.*429.*重试一次.*\n.*解析另计费/);
+    return false;
+  };
+  await submit();
+  assert.equal(calls.length, 0);
+  context.confirm = () => true;
+  const usage = {input_tokens: 20, output_tokens: 10, cost_usd: 0.04};
+  const result = {
+    status: 'review', questions: [
+      {question_id: 'live#1', order: 1, stem: '$x$', options: [], bbox: [0, 0, 500, 300], figures: [],
+        transcription: {source: 'vlm', status: 'review', notice: '复核公式', meta: usage},
+        enrichment: {status: 'ok', answer: '答案甲', meta: usage}},
+      {question_id: 'live#2', order: 2, stem: '题二', options: [],
+        transcription: {source: 'paddle', status: 'fallback', notice: '<img>限流', meta: usage},
+        enrichment: {status: 'error', notice: '暂时不可用', meta: usage}},
+    ],
+    meta: {pipeline: 'hybrid', model: 'gpt-6.3-astra', profile: 'full', effort: 'ultra', ...usage,
+      calls: [
+        {stage: 'transcribe', order: 1, ...usage, attempts: 9, attempt_usage: [{}, usage]},
+        {stage: 'enrich', order: 1, ...usage},
+        {stage: 'transcribe', order: 2, attempts: 2, error_type: 'rate_limit'},
+        {stage: 'enrich', order: 2, error_type: 'invalid_response', ...usage},
+      ]},
+  };
+  function stream(...rows) {
+    // Split inside UTF-8 characters and omit the trailing newline.
+    const bytes = Buffer.from(rows.map(row => JSON.stringify(row)).join('\r\n'));
+    let offset = 0;
+    return {status: 200, body: {getReader: () => ({
+      async read() {
+        status.push(select('#status').textContent);
+        if (offset >= bytes.length) return {done: true};
+        return {done: false, value: bytes.subarray(offset, offset += 5)};
+      },
+      async cancel() {},
+    })}};
+  }
+  response = stream({stage: 'layout', order: 0, total: 0}, {stage: 'transcribe', order: 1, total: 2},
+    {stage: 'enrich', order: 2, total: 2}, {stage: 'done', result});
+  await submit();
+  assert.deepEqual(calls[0], {url: '/api/hybrid?profile=full&model=gpt-6.3-astra&effort=ultra&teach=1',
+    init: {method: 'POST', body: 'image'}});
+  assert.match(status.join(''), /Paddle 切题.*转录.*第 1 题.*共 2 题.*教学解析.*第 2 题/);
+  const cards = select('#cards');
+  assert.match(cards.textContent, /VLM · 转录需复核 · 复核公式.*答案甲.*Paddle · 转录失败.*<img>限流.*教学解析失败 · 暂时不可用/);
+  assert.equal(cards.all('img').length, 0);
+  assert.doesNotMatch(cards.textContent, /补全费用/);
+  assert.equal(cards.all('math').length, 1);
+  assert.match(select('#usageTotal').textContent, /调用 6 次.*60（部分未知） \/ 30（部分未知）.*\$0.12（部分未知）/);
+  assert.match(select('#usageItems').textContent, /第 1 题 · 转录.*第 2 题 · 教学解析 · 失败/);
+  assert.deepEqual(JSON.parse(select('dialog code').textContent).usage.current, result.meta.calls);
+  response = {ok: true, json: async () => ({status: 'ok', answer: '答案乙', meta: usage})};
+  await cards.all('button').find(button => button.className === 'enrich').onclick();
+  assert.match(select('#usageTotal').textContent, /调用 7 次.*\$0.16/);
+  const saved = JSON.parse(select('dialog code').textContent);
+  context.reset('', '');
+  context.render(saved, true, 'original');
+  assert.match(select('#usageTotal').textContent, /本次新增.*调用 0 次/);
+  assert.match(select('#usageHistory').textContent, /历史.*调用 7 次.*\$0.16/);
+  teach.checked = false;
+  model.value = 'glm';
+  model.onchange();
+  form.elements.profile.value = 'small';
+  context.confirm = text => text.includes('已关闭自动教学解析');
+  for (const [bad, expected] of [
+    [stream({stage: 'error', notice: '切题失败'}), /切题失败/],
+    [stream({stage: 'layout'}), /中断/], [{status: 503}, /503/],
+    [stream({stage: 'done', result: {}}), /异常/],
+  ]) {
+    response = bad;
+    const before = calls.length;
+    await submit();
+    assert.equal(calls.length, before + 1);
+    assert.equal(calls.at(-1).url, '/api/hybrid?profile=small&model=glm&effort=high&teach=0');
+    assert.match(select('#status').textContent, expected);
+    assert.match(select('#help').textContent, /费用.*未知/);
+    assert.ok(select('#usage').hidden && !select('#submit').disabled);
+  }
+  model.value = 'paddle-layout';
+  model.onchange();
+  assert.ok(!hybrid.checked && teach.disabled);
+}

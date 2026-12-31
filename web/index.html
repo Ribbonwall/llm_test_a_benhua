@@ -46,6 +46,11 @@
         </button>
       </form>
     </div>
+    <div class="wrap" id="pipeline" hidden>
+      <label><input id="hybrid" form="parse" type="checkbox">Paddle 切题 → VLM</label>
+      <label id="teaching" hidden><input id="teach" form="parse" type="checkbox" checked>自动逐题教学解析 · 另计费</label>
+      <span>按题切图、保留配图，所选 VLM 转录题干和公式</span>
+    </div>
   </header>
   <main class="wrap">
     <section class="replays" hidden>
@@ -115,12 +120,14 @@
           <progress hidden aria-label="正在识别"></progress>
         </div>
         <div id="cards" role="region" aria-label="题干和选项" tabindex="0" hidden></div>
-        <dl>
-          <div><dt>识别耗时</dt><dd id="elapsed">—</dd></div>
-          <div><dt>识别成本</dt><dd id="cost">—</dd></div>
-          <div><dt>Token · 输入 / 输出</dt><dd id="tokens">—</dd></div>
-          <div class="trace"><dt>追踪号</dt><dd id="trace">—</dd></div>
-        </dl>
+        <section id="usage" aria-label="本页用量" hidden>
+          <details id="usageDetails">
+            <summary>本页用量 · 明细 <span id="usageTotal" role="status"></span></summary>
+            <div id="usageItems" tabindex="0" role="region" aria-label="逐项用量"></div>
+          </details>
+          <p id="usageHistory" hidden></p>
+          <p>识别耗时 <span id="elapsed"></span> · 追踪号 <span id="trace"></span></p>
+        </section>
       </section>
     </div>
   </main>

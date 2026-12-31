@@ -3,6 +3,7 @@ const form = $('#parse'), file = $('#file'), submit = $('#submit');
 const photo = $('#photo'), viewport = $('#viewport'), cards = $('#cards');
 const dialog = $('dialog'), jsonCode = $('dialog code'), statusLine = $('#status');
 const model = $('#model'), effort = $('#effort');
+const pipeline = $('#pipeline'), hybrid = $('#hybrid'), teach = $('#teach');
 const questionBox = $('#questionBox'), questionNav = $('#questionNav');
 const paddleLabels = new Map([
   ['paddle-layout', 'Paddle · 版面分析 + OCR'],
@@ -32,6 +33,9 @@ function completionSettings() {
 
 function updateControls() {
   const paddle = paddleLabels.has(model.value);
+  hybrid.disabled = busy || pipeline.hidden;
+  $('#teaching').hidden = !hybrid.checked;
+  teach.disabled = busy || !hybrid.checked;
   submit.disabled = busy || !upload || !model.value;
   model.disabled = busy || !model.value;
   effort.disabled = $('fieldset').disabled = busy || paddle || !model.value;
@@ -56,16 +60,29 @@ function resetEffort() {
   effort.value = levels.at(-1) || '';
   updateControls();
 }
-model.onchange = resetEffort;
+model.onchange = () => {
+  if (paddleLabels.has(model.value)) hybrid.checked = false;
+  resetEffort();
+};
+hybrid.onchange = () => {
+  if (hybrid.checked && paddleLabels.has(model.value)) {
+    model.value = defaultModel || model.children[0].value;
+    resetEffort();
+  } else updateControls();
+};
 effort.onchange = updateControls;
 
 async function methods() {
+  pipeline.hidden = true;
+  hybrid.checked = false;
+  teach.checked = true;
   try {
     const response = await fetch('/api/methods');
     if (!response.ok) throw new Error();
     const data = await response.json();
     efforts = data.efforts || {};
     const names = data.models.filter(name => efforts[name]?.length);
+    pipeline.hidden = data.hybrid !== true || !names.length;
     if (data.layout) names.push('paddle-layout');
     if (data.cpu) names.push('paddle-cpu');
     if (!names.length) throw new Error();
@@ -129,7 +146,10 @@ function reset(title, help) {
   $('#title').textContent = title;
   $('#help').textContent = help;
   jsonCode.textContent = '';
-  for (const field of document.querySelectorAll('dd')) field.textContent = '—';
+  $('#usage').hidden = true;
+  $('#usageDetails').open = false;
+  $('#usageItems').replaceChildren();
+  $('#usageTotal').textContent = $('#usageHistory').textContent = '';
   note('');
 }
 
@@ -493,15 +513,77 @@ function base64(image) {
   });
 }
 
+// Hybrid calls already include automatic enrichment; question copies and page totals are not extra calls.
+function pageUsage(row, replay) {
+  const {meta = {}, questions, usage} = row;
+  let calls = [];
+  if (replay && Array.isArray(usage?.current) && Array.isArray(usage.history)) {
+    calls = [...usage.history, ...usage.current];
+  } else if (meta.pipeline === 'hybrid') {
+    calls = meta.calls;
+  } else {
+    if (!paddleLabels.has(meta.model) && meta.profile !== 'cpu') {
+      calls.push({...meta, stage: 'parse', status: row.status});
+    }
+    questions.forEach((q, i) => {
+      if (q.enrichment) calls.push({...q.enrichment.meta, stage: 'enrich', order: i + 1, status: q.enrichment.status});
+    });
+  }
+  return replay ? {history: calls, current: []} : {history: [], current: [...calls]};
+}
+
+function usageText(calls) {
+  let count = 0, unconfirmed = false;
+  const records = [];
+  for (const call of calls) {
+    if (call.unconfirmed) {
+      unconfirmed = true;
+      records.push(null);
+    } else if (Array.isArray(call.attempt_usage)) {
+      count += call.attempt_usage.length;
+      records.push(...call.attempt_usage);
+    } else {
+      count += call.attempts ?? 1;
+      if (call.attempts !== 0) records.push(call);
+    }
+  }
+  function amount(key, prefix = '') {
+    const values = records.map(record => record?.[key]).filter(value => Number.isFinite(value) && value >= 0);
+    if (!values.length && records.length) return '未知';
+    const sum = values.reduce((a, b) => a + b, 0);
+    const formatted = prefix + Number(sum.toPrecision(12));
+    return values.length === records.length ? formatted : `${formatted}（部分未知）`;
+  }
+  const times = unconfirmed ? (count ? `${count} 次（部分未知）` : '未知') : `${count} 次`;
+  return `调用 ${times} · Token 输入 / 输出 ${amount('input_tokens')} / ${amount('output_tokens')} · 预估 USD ${amount('cost_usd', '$')}`;
+}
+
+function showUsage({current, history}, replay) {
+  $('#usage').hidden = false;
+  $('#usageTotal').textContent = `${replay ? '本次新增' : '本次'} · ${usageText(current)}`;
+  $('#usageHistory').hidden = !replay;
+  if (replay) $('#usageHistory').textContent = `回放历史（不计入本次） · ${usageText(history)}`;
+  const list = $('#usageItems');
+  list.replaceChildren();
+  const stages = {parse: '整页识别', transcribe: '转录', enrich: '教学解析', manual: '手动补全'};
+  for (const [period, calls] of [['历史', history], ['本次', current]]) {
+    for (const call of calls) {
+      const title = [period, call.order ? `第 ${call.order} 题` : '', stages[call.stage],
+        call.status === 'error' || call.error_type ? '失败' : ''].filter(Boolean).join(' · ');
+      list.append(node('p', '', `${title} · ${usageText([call])}`));
+    }
+  }
+  if (!list.children.length) list.append(node('p', '', '无 VLM 调用'));
+}
+
 function billing(meta = {}) {
-  const cost = meta.cost_usd == null ? '—' : `$${meta.cost_usd}`;
   return node('p', 'billing', [
-    `补全费用 ${cost}`, `${meta.model || '—'} / ${meta.effort || '—'}`, `${meta.elapsed_ms ?? '—'} ms`,
-    `Token 输入 / 输出 ${meta.input_tokens ?? '—'} / ${meta.output_tokens ?? '—'}`, `追踪号 ${meta.trace_id || '—'}`,
+    '补全费用', usageText([meta]), `${meta.model || '—'} / ${meta.effort || '—'}`, `${meta.elapsed_ms ?? '—'} ms`,
+    `追踪号 ${meta.trace_id || '—'}`,
   ].join(' · '));
 }
 
-function generated(result) {
+function generated(result, includeBilling = true) {
   const block = node('section', 'generated');
   block.append(node('h4', '', result.status === 'review' ? 'AI 生成 · 需要复核' : 'AI 生成 · 请核对'));
   if (result.notice) block.append(node('p', 'notice', result.notice));
@@ -513,7 +595,8 @@ function generated(result) {
     block.append(node('h5', '', failed ? `${label} · 部分内容按原文显示` : label), content);
   }
   block.append(node('p', '', `考点：${result.knowledge_points?.join('、') || '—'}`),
-    node('p', '', `难度：${result.difficulty ?? '—'} · ${result.difficulty_reason || '暂无理由'}`), billing(result.meta));
+    node('p', '', `难度：${result.difficulty ?? '—'} · ${result.difficulty_reason || '暂无理由'}`));
+  if (includeBilling) block.append(billing(result.meta ?? {}));
   return block;
 }
 
@@ -535,7 +618,12 @@ function completionPanel(question, row, title, replay, image, activate) {
     warning.textContent = '配图已更改，原补全结果已清除，请重新补全。';
     action.textContent = '补答案与解析';
   }
-  if (question.enrichment) output.append(generated(question.enrichment));
+  if (question.enrichment?.status === 'error') {
+    message.textContent = `教学解析失败 · ${question.enrichment.notice || '请核对原题。'}`;
+  } else if (question.enrichment) {
+    // Existing charges are itemized under 本页用量, separate from new manual completions.
+    output.append(generated(question.enrichment, false));
+  }
   const action = actionButton('enrich', question.enrichment ? '重新补全' : '补答案与解析', async () => {
     const settings = completionSettings();
     if (busy || !settings.model) return;
@@ -545,15 +633,23 @@ function completionPanel(question, row, title, replay, image, activate) {
     lock(true);
     action.textContent = '补全中…';
     message.textContent = `${title} · 正在生成答案与解析…`;
+    let pending = false;
     try {
       const {question_id, order, stem, options, figures = []} = question;
+      const data = await base64(image);
+      pending = true;
       const response = await fetch('/api/enrich', {
         method: 'POST', headers: {'Content-Type': 'application/json'},
-        body: JSON.stringify({image: await base64(image), image_sha256: row.meta.image_sha256,
+        body: JSON.stringify({image: data, image_sha256: row.meta.image_sha256,
           question: {question_id, order, stem, options, figures}, ...settings}),
       });
       const result = await response.json();
-      if (!response.ok || !['ok', 'review'].includes(result.status)) {
+      const failed = !response.ok || !['ok', 'review'].includes(result.status);
+      if (result.meta) {
+        row.usage.current.push({...result.meta, order, stage: 'manual', status: failed ? 'error' : result.status});
+        pending = false;
+      }
+      if (failed) {
         message.textContent = result.notice || '补全失败，请重试。';
         if (result.meta) message.append(billing(result.meta));
         action.textContent = '重试补全';
@@ -562,7 +658,6 @@ function completionPanel(question, row, title, replay, image, activate) {
       const block = generated(result);
       replaceOutput(block);
       question.enrichment = result;
-      syncJson(row);
       message.textContent = warning.textContent = '';
       action.textContent = '重新补全';
       block.scrollIntoView({block: 'nearest'});
@@ -570,6 +665,12 @@ function completionPanel(question, row, title, replay, image, activate) {
       message.textContent = question.enrichment ? '补全失败，已保留原结果。请检查服务后重试。' : '补全失败，请检查服务后重试。';
       action.textContent = '重试补全';
     } finally {
+      if (pending) {
+        row.usage.current.push({order: question.order, stage: 'manual', unconfirmed: true});
+        message.append(' 未收到用量，费用待核实。');
+      }
+      showUsage(row.usage, replay);
+      syncJson(row);
       lock(false);
       if (message.textContent) message.scrollIntoView({block: 'nearest'});
     }
@@ -579,6 +680,7 @@ function completionPanel(question, row, title, replay, image, activate) {
 
 function render(row, replay, image = upload) {
   const {status, questions, meta = {}} = row;
+  row.usage = pageUsage(row, replay);
   const labels = {ok: '识别完成', review: '需要复核', rejected: '已拒识', error: '识别异常'};
   const source = replay ? '离线回放' : '实时识别';
   const paddle = paddleLabels.get(meta.model);
@@ -628,7 +730,14 @@ function render(row, replay, image = upload) {
     if (!i) activate();
     const stem = node('div', 'stem');
     if (renderQuestionText(stem, question.stem)) previewFailed = true;
-    card.append(heading, node('p', 'completion-settings'), slice, figures.panel, stem);
+    card.append(heading, node('p', 'completion-settings'));
+    if (question.transcription) {
+      const {source, status, notice} = question.transcription;
+      const state = {ok: '转录完成', review: '转录需复核', fallback: '转录失败，已回退', skipped: '已跳过转录'}[status];
+      card.append(node('p', status === 'ok' ? 'transcription' : 'transcription notice',
+        [source === 'vlm' ? 'VLM' : 'Paddle', state, notice].filter(Boolean).join(' · ')));
+    }
+    card.append(slice, figures.panel, stem);
     if (question.options.length) {
       const options = document.createElement('ol');
       options.type = 'A';
@@ -652,10 +761,10 @@ function render(row, replay, image = upload) {
   const message = status === 'ok' ? `共 ${questions.length} 题` : row.notice;
   const warning = previewFailed ? '部分内容无法预览，已显示原文。' : '';
   const reasoning = meta.effort && !paddle ? `思考强度 ${meta.effort}` : '';
-  note([source, paddle || meta.model, profile, reasoning, labels[status], message, warning].filter(Boolean).join(' · '), status);
-  if (meta.elapsed_ms != null) $('#elapsed').textContent = `${(meta.elapsed_ms / 1000).toFixed(2)} s`;
-  if (meta.cost_usd != null) $('#cost').textContent = `$${meta.cost_usd.toLocaleString('en-US', {maximumSignificantDigits: 5})}`;
-  $('#tokens').textContent = `${meta.input_tokens ?? '—'} / ${meta.output_tokens ?? '—'}`;
+  note([source, meta.pipeline === 'hybrid' ? 'Paddle 切题 → VLM' : '', paddle || meta.model, profile, reasoning,
+    labels[status], message, warning].filter(Boolean).join(' · '), status);
+  showUsage(row.usage, replay);
+  $('#elapsed').textContent = meta.elapsed_ms == null ? '—' : `${(meta.elapsed_ms / 1000).toFixed(2)} s`;
   $('#trace').textContent = meta.trace_id ?? '—';
   syncJson(row);
   updateControls();
@@ -695,7 +804,7 @@ async function select(image, id = null) {
     if (id) render(row, true, image);
     else {
       upload = image;
-      reset('题图已就绪', '选择识别方法，再点击「开始识别」。非 CPU 方法将联网发送原图。');
+      reset('题图已就绪', '选择识别方法，再点击「开始识别」。VLM 会联网发送题图。');
       note('已选择图片 · 待识别');
     }
   } catch {
@@ -715,9 +824,46 @@ function showMobileResult() {
   }
 }
 
+class HybridError extends Error {}
+
+async function readHybrid(response) {
+  if (response.status !== 200) throw new HybridError(`串联请求失败 · HTTP ${response.status}`);
+  const reader = response.body.getReader();
+  const decoder = new TextDecoder('utf-8', {fatal: true});
+  const stages = {layout: 'Paddle 切题与配图', transcribe: 'VLM 转录题干与公式', enrich: '生成教学解析'};
+  let buffer = '';
+  try {
+    while (true) {
+      const {done, value} = await reader.read();
+      buffer += decoder.decode(value, {stream: !done});
+      const lines = buffer.split('\n');
+      buffer = done ? '' : lines.pop();
+      for (const line of lines) {
+        if (!line.trim()) continue;
+        const {stage, order, total, result, notice} = JSON.parse(line);
+        if (stage === 'error') throw new HybridError(notice || '串联识别失败');
+        if (stage === 'done') {
+          if (result?.meta?.pipeline !== 'hybrid' || !Array.isArray(result.meta.calls)) throw new Error();
+          return result;
+        }
+        if (!Object.hasOwn(stages, stage)) throw new Error();
+        const position = order ? `第 ${order} 题${total ? ` / 共 ${total} 题` : ''}` : total ? `共 ${total} 题` : '';
+        note([stages[stage], position].filter(Boolean).join(' · '));
+      }
+      if (done) throw new Error();
+    }
+  } finally {
+    await reader.cancel().catch(() => {});
+  }
+}
+
 form.onsubmit = async event => {
   event.preventDefault();
   if (!upload || busy || !model.value) return;
+  const chained = !pipeline.hidden && hybrid.checked && !paddleLabels.has(model.value);
+  if (chained && !window.confirm(`Paddle 切题 → ${model.value} / ${effort.value}\n` +
+    '最多 12 题，按题联网发送切片（可能包含整张原图）。每题转录单独计费，遇到 429 可能重试一次。\n' +
+    (teach.checked ? '已开启自动教学解析，每题解析另计费。' : '已关闭自动教学解析，仅转录。') + '确认开始识别？')) return;
   lock(true);
   reset('正在识别…', '请稍候，正在整理题干和选项。');
   $('progress').hidden = false;
@@ -726,17 +872,22 @@ form.onsubmit = async event => {
       profile: form.elements.profile.value, model: model.value,
       effort: paddleLabels.has(model.value) ? 'low' : effort.value,
     });
-    const response = await fetch(`/api/parse?${query}`, {method: 'POST', body: upload});
-    if (!response.ok) throw new Error();
-    render(await response.json(), false);
-  } catch {
-    reset('识别未完成', '请检查本地服务后，点击「重试识别」。');
-    note('请求异常 · 原图已保留', 'error');
-    $('#action').textContent = '重试识别';
+    if (chained) {
+      query.set('teach', teach.checked ? '1' : '0');
+      note('等待 Paddle 切题与配图…');
+      if (window.matchMedia('(max-width: 800px)').matches) $('#result').scrollIntoView({block: 'start'});
+    }
+    const response = await fetch(`/api/${chained ? 'hybrid' : 'parse'}?${query}`, {method: 'POST', body: upload});
+    if (!chained && !response.ok) throw new Error();
+    render(chained ? await readHybrid(response) : await response.json(), false);
+  } catch (error) {
+    reset('识别未完成', chained ? '原图已保留。可能已产生费用，用量未知，请先核实再决定是否重新识别。' : '请检查本地服务后，点击「重试识别」。');
+    note(error instanceof HybridError ? error.message : chained ? '串联响应异常或中断' : '请求异常 · 原图已保留', 'error');
+    $('#action').textContent = chained ? '重新识别' : '重试识别';
   } finally {
     $('progress').hidden = true;
     lock(false);
-    if (document.activeElement === document.body) submit.focus();
+    if (document.activeElement === document.body) submit.focus({preventScroll: chained});
     showMobileResult();
   }
 };

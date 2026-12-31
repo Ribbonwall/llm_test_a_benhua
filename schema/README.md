@@ -15,14 +15,21 @@ Judge 建议独立存旁表，不回写预测。用 `meta.trace_id` + `meta.imag
 
 `questions[i]` 可附加以下字段，均不参与题数或有效性计算。`schema_version` 指输出协议版本，不是[提示词版本](../PROMPTS.md)。
 
-Web 视觉转录（`transcribe-layout-v3`）和本地 `paddle-layout` 都输出以下定位字段。旧版 `transcribe-figures-v2` 回放只有配图字段，没有整题框。
+Web 视觉转录（`transcribe-layout-v4`）和本地 `paddle-layout` 都输出以下定位字段。旧版 `transcribe-figures-v2` 回放只有配图字段，没有整题框。
 
 - `bbox`：整题框，包含题干、小问、选项及配图。无法可靠定位时可为 `null`。
 - `figures`：配图数组，无图用 `[]`。例如 `[{"bbox":[100,200,450,600],"caption":"几何图"}]`。每个 `bbox` 只框一幅图及其图号、图注；`caption` 为简短图类，手工框选时为空字符串。
 
 两种框均为 `[左,上,右,下]`，以**整页**左上角为原点，按整页宽、高分别归一化，满足 `0 ≤ 左 < 右 ≤ 1000`、`0 ≤ 上 < 下 ≤ 1000`。JSON 保存坐标，不嵌入裁片。
 
-Web v3 整题框缺失、无效或在多题页占整页面积至少 95% 时置为 `null`；无效配图项单独丢弃。两者均触发 `review`，保留可读文字和其他有效配图。题框大幅重叠、配图明显超出所属题框也会触发复核。
+Web 整页视觉转录的整题框缺失、无效或在多题页占整页面积至少 95% 时置为 `null`；无效配图项单独丢弃。两者均触发 `review`，保留可读文字和其他有效配图。题框大幅重叠、配图明显超出所属题框也会触发复核。
+
+### Web 图文排版
+
+`stem`、`options` 保留原文纯文本和 `$TeX$`，不含配图标记。可选的 `display` 单独保存 Markdown，例如 `{"stem_md":"如图，{{fig:1}}求面积。","options_md":[],"source":"vlm"}`。`source` 为 `vlm`、`paddle` 或 `fallback`（含手调）。
+
+- `options_md` 与选项一一对应。`{{fig:1}}` 指本题 `figures[0]`，不是印刷图号。有效图位要求题干和选项合计每图恰好一次；并排图可连写。图中文字由切片呈现，图外引用仍属正文。
+- 预览核对去标记后的文字（忽略空白）、图号和图框。旧回放缺 `display` 或校验失败时，用原文字段，配图附在题干后。Markdown 或公式渲染失败时可按原文显示，不改写原文。
 
 ### Web 串联接口
 
@@ -35,14 +42,16 @@ curl -N -H 'Content-Type: image/png' --data-binary @page.png \
 
 响应为 UTF-8 NDJSON（`application/x-ndjson`），每行一个对象。`layout` 报告切题开始和题数，`transcribe`、`enrich` 报告逐题进度，例如 `{"stage":"transcribe","order":2,"total":3}`。只取 `stage="done"` 的 `result` 作为整页结果；收到 `stage="error"` 看 `notice`，缺 `done` 即未完成，不能只看 HTTP 200。
 
-- 有题时整页为 `review`，题序和框沿用 Paddle。每题 `transcription` 含 `source`、`status`、`notice`、`meta`：`vlm` 的 `ok` 或 `review` 更新题干、选项及标签；`paddle` 的 `skipped`（跳过）或 `fallback`（转录失败或题数不为一）保留 OCR。
+- 有题时整页为 `review`，题序和框沿用 Paddle。`transcribe-crop-v1` 使用切片内相对坐标，输出页仍保存整页坐标。每题 `transcription` 含 `source`、`status`、`notice`、`meta`：`vlm` 的 `ok` 或 `review` 更新题干、选项及标签；`paddle` 的 `skipped`（跳过）或 `fallback`（转录失败或题数不为一）保留 OCR。
 - `meta.pipeline="hybrid"`，`meta.layout` 保留本地元数据，`meta.calls` 按 `order`、`stage` 记录各次转录和自动解析，转录的 `attempt_usage` 含重试明细。任一调用的用量或费用未知，对应页级合计为 `null`。Web 另以 `usage.current` 汇入本次调用和后续手动补全，`usage.history` 存回放历史，不要与 `meta.calls` 重复累加。
 
 ### Web 逐题补全
 
 `enrichment`：独立的 AI 补全结果，含 `status`、`notice`、`answer`、`explanation`、`subject`、`question_type`、`knowledge_points`（数组）、`difficulty`、`difficulty_reason` 和 `meta`。`meta.source` 为 `ai_generated`，追踪号、耗时和费用与转录分开。`ok` 是参考解答，`review` 或 `error` 时答案和解析留空；手动补全失败不替换原结果。补全不改变转录状态。
 
-串联自动解析只发送本题切片和本题内容；手动补全（含重新补全）仍需确认联网发送整页图和本题内容，另行计费。手动修改整题框不影响补全。增删配图会清除该题已有的 AI 补全结果，并从 JSON 中移除该题的 `enrichment`。`enrichment.meta.question_sha256` 对应生成时的[单题输入](../enrich.py)，不是整页图片摘要。
+`enrich-v2` 的 `answer` 和 `explanation` 不含配图标记。成功时另存 `enrichment.display`（`answer_md`、`explanation_md`、`source`）。仅按需引用本题配图，两字段合计每图最多一次；保留有效引用时为 `vlm`，否则为 `fallback`。旧结果或排版校验失败时只显示答案和解析原文，不自动附图。
+
+串联自动解析只发送本题切片和本题内容；手动补全（含重新补全）仍需确认联网发送整页图和本题内容，另行计费。手动修改整题框不影响补全。增删配图或手调放置位置会清除该题已有的 AI 补全结果，并从 JSON 中移除该题的 `enrichment`。`enrichment.meta.question_sha256` 对应生成时的[单题输入](../enrich.py)，不是整页图片摘要。
 
 ## 校验
 

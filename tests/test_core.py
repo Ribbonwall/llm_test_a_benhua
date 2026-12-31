@@ -243,6 +243,43 @@ class ParserTests(unittest.TestCase):
             self.assertEqual(row["meta"]["error_type"], "invalid_response")
             self.assertEqual(row["questions"], [])
 
+    def test_display_rejects_decorated_solutions_and_unrecognized_references(self):
+        for text in ("**求值**{{fig:1}}\n**答案：A**", "题\n__答案：A__", "题\n> **解析**：计算",
+                     "**求值**", "题{{fig=1}}", "题{{figure:1}}"):
+            with self.subTest(text=text):
+                self.send.return_value = response([dict(stem=text, options=[])])
+                row = core.parse_image(self.image, "a", crop_figures=[])
+                self.assertEqual(row["meta"]["error_type"], "invalid_response")
+                self.assertEqual(row["questions"], [])
+
+    def test_display_keeps_math_multiplication_and_blanks(self):
+        stem = "求 $x_{{fig_1}}^2 + a**b**c$，2*3*4=____\n答案：___"
+        self.send.return_value = response([dict(stem=stem, options=[])])
+        row = core.parse_image(self.image, "a", crop_figures=[])
+        self.assertEqual(row["status"], "ok")
+        q, = row["questions"]
+        self.assertEqual(q["stem"], stem)
+        self.assertEqual(q["display"]["stem_md"], stem)
+
+    def test_crop_only_lost_diagram_options_require_review(self):
+        boxes = [dict(index=1, bbox=[1, 2, 10, 20]), dict(index=2, bbox=[20, 2, 30, 20])]
+        refs = ["{{fig:1}}", "{{fig:2}}"]
+        labeled = ["A" + refs[0], "B" + refs[1]]
+        for options, crops, status, source in ((refs, [], "review", "fallback"),
+                                               (labeled, [], "review", "fallback"),
+                                               (refs[:1] * 2, boxes, "review", "fallback"),
+                                               (refs, boxes, "ok", "vlm"),
+                                               (["A", "B"], boxes, "ok", "fallback")):
+            with self.subTest(options=options, crops=crops):
+                self.send.return_value = response([dict(stem="选图", options=options)])
+                row = core.parse_image(self.image, "a", crop_figures=crops)
+                validate_result(row)
+                self.assertEqual(row["status"], status)
+                q, = row["questions"]
+                self.assertEqual(q["options"], ["A", "B"])
+                self.assertEqual(q["display"], dict(stem_md="选图", source=source,
+                                                    options_md=labeled if source == "vlm" else q["options"]))
+
     def test_same_model_override_retains_rates_and_legacy_prompt(self):
         self.send.return_value = response([{"stem": "题", "options": []}])
         row = core.parse_image(self.image, "a", model_override="fake-model", effort="medium")

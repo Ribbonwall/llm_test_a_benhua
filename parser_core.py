@@ -349,8 +349,8 @@ def _layout_conflict(questions: list[dict]) -> bool:
 # malformed token is removed from the transcript but fails the exact placement check.
 _FIGURE_MARK = re.compile(r"\{\{[ \t]*fig[ \t]*[:：](?:[^{}\r\n]*\}\}|[ \t]*[+-]?\d+\}?)", re.IGNORECASE)
 _NON_TRANSCRIPT = re.compile(
-    r"\{\{\s*fig\s*[:：]|https?://|data:image/|!\[[^\[\]\n]*\]\(|<img\b|"
-    r"^[ \t]*(?:【(?:参考答案|答案解析|解析|答案)】|(?:参考答案|答案解析|解析|答案)[:：])[ \t]*[^\s_＿]",
+    r"\{\{\s*fig(?:ure)?\s*[:：=＝]|https?://|data:image/|!\[[^\[\]\n]*\]\(|<img\b|"
+    r"^[ \t>*_#`~-]*(?:【(?:参考答案|答案解析|解析|答案)】|(?:参考答案|答案解析|解析|答案)[*_`~]*[:：])[ \t]*[^\s_＿]",
     re.IGNORECASE | re.MULTILINE,
 )
 
@@ -360,7 +360,13 @@ def fallback_display(item: dict) -> dict:
     return dict(stem_md=item["stem"], options_md=item["options"].copy(), source="fallback")
 
 
-def _set_display(item: dict, figure_count: int | None) -> None:
+# Mask math only for the emphasis check; never rewrite multiplication or TeX scripts.
+_DISPLAY_MATH = re.compile(r"\\.|\$\$.*?\$\$|\$[^$\r\n]*\$", re.DOTALL)
+_STRONG = re.compile(r"\*\*(?![\s*])[^\r\n]*?(?<!\s)\*\*")
+
+
+def _set_display(item: dict, figure_count: int | None) -> bool:
+    """Return whether fallback lost the placement of a diagram-only option."""
     stem = item["stem"]
     options = item["options"].copy()
     markers = []
@@ -368,7 +374,7 @@ def _set_display(item: dict, figure_count: int | None) -> None:
     def clean(text: str) -> str:
         markers.extend(_FIGURE_MARK.findall(text))
         plain = _FIGURE_MARK.sub("", text).strip()
-        if _NON_TRANSCRIPT.search(plain):
+        if _NON_TRANSCRIPT.search(plain) or ("**" in plain and _STRONG.search(_DISPLAY_MATH.sub("$", plain))):
             raise ValueError
         return plain
 
@@ -376,15 +382,20 @@ def _set_display(item: dict, figure_count: int | None) -> None:
     if not item["stem"]:
         raise ValueError
     item["options"] = [clean(text) for text in options]
+    diagram_only = False
     for i, label in enumerate(_option_labels(options)):
+        body = item["options"][i]
+        if _FIGURE_MARK.search(options[i]) and (not body or body == label or _OPTION_LABEL.fullmatch(body)):
+            diagram_only = True
         # v1 requires nonblank options even for a choice consisting solely of a diagram.
         if not item["options"][i]:
             item["options"][i] = label
             options[i] = label + options[i]
     if figure_count == len(markers) and set(markers) == {"{{fig:%d}}" % n for n in range(1, len(markers) + 1)}:
         item["display"] = dict(stem_md=stem, options_md=options, source="vlm")
-    else:
-        item["display"] = fallback_display(item)
+        return False
+    item["display"] = fallback_display(item)
+    return diagram_only
 
 
 def _validate(text: str, *, normalize: bool = True, with_figures: bool = False,
@@ -428,9 +439,9 @@ def _validate(text: str, *, normalize: bool = True, with_figures: bool = False,
             # Filtering a bad crop changes subsequent indices. Never reuse the model's
             # positions against this compressed list, even if the counts happen to fit.
             intact = isinstance(figures, list) and len(figures) == len(item["figures"])
-            _set_display(item, len(figures) if intact else None)
+            review |= _set_display(item, len(figures) if intact else None)
         elif crop_count is not None:
-            _set_display(item, crop_count)
+            review |= _set_display(item, crop_count)
         questions.append(item)
     if not questions:
         return "rejected", []

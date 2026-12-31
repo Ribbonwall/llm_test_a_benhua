@@ -846,8 +846,9 @@ function render(row, replay, image = upload) {
     if (question.transcription) {
       const {source, status, notice} = question.transcription;
       const state = {ok: '转录完成', review: '转录需复核', fallback: '转录失败，已回退', skipped: '已跳过转录'}[status];
+      const detail = notice === state || notice === `${state}。` ? '' : notice;
       card.append(node('p', status === 'ok' ? 'transcription' : 'transcription notice',
-        [source === 'vlm' ? 'VLM' : 'Paddle', state, notice].filter(Boolean).join(' · ')));
+        [source === 'vlm' ? 'VLM' : 'Paddle', state, detail].filter(Boolean).join(' · ')));
     }
     const stem = node('div', 'stem'), options = node('ol', 'options');
     options.type = 'A';
@@ -861,8 +862,9 @@ function render(row, replay, image = upload) {
         const li = node('li');
         // The parser prefixes image-only options with the list label to keep v1 text nonempty.
         const label = question.option_labels?.[index] ?? String.fromCharCode(65 + index);
-        const placeholder = question.options[index] === label && choice.startsWith(`${label}{{fig:`);
-        if (renderQuestionText(li, placeholder ? choice.slice(label.length) : choice, question.figures)) previewFailed = true;
+        const body = choice.slice(label.length).trimStart();
+        const placeholder = question.options[index] === label && choice.startsWith(label) && body.startsWith('{{fig:');
+        if (renderQuestionText(li, placeholder ? body : choice, question.figures)) previewFailed = true;
         options.append(li);
       }
     }

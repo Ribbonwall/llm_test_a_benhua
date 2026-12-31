@@ -245,6 +245,7 @@ class ParserTests(unittest.TestCase):
 
     def test_display_rejects_decorated_solutions_and_unrecognized_references(self):
         for text in ("**求值**{{fig:1}}\n**答案：A**", "题\n__答案：A__", "题\n> **解析**：计算",
+                     "题\n__答案：__ A", "题\n> __参考答案：__B", "题{{fig:1x", "题{{fig:12x 后文",
                      "**求值**", "题{{fig=1}}", "题{{figure:1}}"):
             with self.subTest(text=text):
                 self.send.return_value = response([dict(stem=text, options=[])])
@@ -253,7 +254,7 @@ class ParserTests(unittest.TestCase):
                 self.assertEqual(row["questions"], [])
 
     def test_display_keeps_math_multiplication_and_blanks(self):
-        stem = "求 $x_{{fig_1}}^2 + a**b**c$，2*3*4=____\n答案：___"
+        stem = "求 $x_{{fig_1}}^2 + a**b**c$，2*3*4=____\n答案：___\n答案：__ 人"
         self.send.return_value = response([dict(stem=stem, options=[])])
         row = core.parse_image(self.image, "a", crop_figures=[])
         self.assertEqual(row["status"], "ok")

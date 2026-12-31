@@ -531,6 +531,17 @@ function figureWorkflow() {
   }
   const positions = target => target.all('canvas').map(n => n.drawn[1]);
   const rows = target => target.all('span').filter(n => n.className === 'figure-row').map(positions);
+  const spaced = {stem: '选图', options: ['A', 'B + 1'], figures: figures.slice(0, 2),
+    transcription: {source: 'vlm', status: 'ok', notice: '转录完成。'},
+    display: {source: 'vlm', stem_md: '选图', options_md: ['A {{fig:1}}', 'B {{fig:2}} + 1']}};
+  const spacedCard = show(spaced);
+  assert.equal(spacedCard.children.find(n => n.className === 'transcription').textContent, 'VLM · 转录完成');
+  const spacedItems = spacedCard.children.find(n => n.className === 'options').children;
+  assert.equal(spacedItems[0].textContent, '');
+  assert.deepEqual(rows(spacedItems[0]), [[80]]);
+  assert.equal(spacedItems[1].textContent, 'B  + 1');
+  assert.deepEqual(rows(spacedItems[1]), [[160]]);
+  assert.equal(spaced.display.options_md[0], 'A {{fig:1}}');
   const mixed = {stem: '题干\n后文', options: ['B', 'B', '$C$', 'D', 'E + 1'],
     option_labels: ['A', 'B', 'C', 'D', 'E'], figures: [...figures, {bbox: [500, 0, 550, 100], caption: ''}],
     display: {source: 'vlm', stem_md: '题干\n{{fig:1}}\n{{fig:2}}\n后文',

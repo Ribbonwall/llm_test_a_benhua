@@ -347,10 +347,15 @@ def _layout_conflict(questions: list[dict]) -> bool:
 
 # Match only the reserved fig: namespace, never arbitrary nested TeX braces. A
 # malformed token is removed from the transcript but fails the exact placement check.
-_FIGURE_MARK = re.compile(r"\{\{[ \t]*fig[ \t]*[:：](?:[^{}\r\n]*\}\}|[ \t]*[+-]?\d+\}?)", re.IGNORECASE)
+# Strip a bare numeric reference only at line end; never consume the prefix of {{fig:1x.
+_FIGURE_MARK = re.compile(
+    r"\{\{[ \t]*fig[ \t]*[:：](?:[^{}\r\n]*\}\}|[ \t]*[+-]?\d+(?:\}|(?=[ \t]*(?:[\r\n]|\Z))))",
+    re.IGNORECASE,
+)
 _NON_TRANSCRIPT = re.compile(
     r"\{\{\s*fig(?:ure)?\s*[:：=＝]|https?://|data:image/|!\[[^\[\]\n]*\]\(|<img\b|"
-    r"^[ \t>*_#`~-]*(?:【(?:参考答案|答案解析|解析|答案)】|(?:参考答案|答案解析|解析|答案)[*_`~]*[:：])[ \t]*[^\s_＿]",
+    r"^[ \t>*_#`~-]*(?P<em>_{1,2})?(?:【(?:参考答案|答案解析|解析|答案)】|(?:参考答案|答案解析|解析|答案)[*_`~]*[:：])"
+    r"(?P=em)?[ \t]*[^\s_＿]",
     re.IGNORECASE | re.MULTILINE,
 )
 

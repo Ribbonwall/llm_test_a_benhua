@@ -1,10 +1,12 @@
-# 题页 · 录题核对台
+# 题页 · 录题核对台 · [串联演示](hybrid.mp4)
 
 [演示视频](demo.mp4) · [实验报告](REPORT.md) · [提示词原文与输入](PROMPTS.md) · [输出协议与校验](schema/README.md)
 
 把一张题图转成可核对的录题草稿。左侧放大原图，右侧按阅读顺序逐题核对：**一页多题有没有漏，配图和选项有没有串题，公式有没有丢负号。** 题干、选项和解析支持 Markdown 与本地 KaTeX 预览，渲染不改变 JSON。
 
-[30 秒演示](demo.mp4)（删减了部分等待时间，未展示串联模式）：
+**串联演示（30 秒）**：前段真实上传 004，第 1 题遇 429 回退到本地 OCR，第 2 题独立完成转录和解析，等待时间已剪短。后段离线回放 011，展示两题三图、教学解析和历史账单估算。
+
+[原版 30 秒演示](demo.mp4)（删减了部分等待时间，未展示串联模式）：
 
 1. **本地实跑**：上传 011，用 CPU 版面分析 + OCR 自动拆成两题，切换查看配图与整题切片，对照原图高亮区域。
 2. **离线回放，再联网补全**：切回 `gpt-6.3-astra`（`ultra`），回放 004 的 `transcribe-layout-v3` 转录结果。现场联网补全第 2 题（数学），查看答案「3 升」、难度和 JSON。
@@ -21,7 +23,9 @@
 
 将附件解压到仓库根目录的 `dataset_a_vlm/`，使用 uv 和 Python 3.11。以下回放任选其一。启动后打开 <http://127.0.0.1:8765/>，点击「离线回放」下的样例。程序会核对 `predictions.jsonl` 中的唯一 ID 和 `images/<id>.png` 的 SHA-256。回放本身不调用模型，若有费用，显示的是原调用的估算值。
 
-### 核对台：CPU 切题或旧版视觉回放
+### 核对台：串联、CPU 切题或旧版视觉回放
+
+[串联记录](results/hybrid.jsonl) 含 004、011、015 三条真实结果，样本 ID 已映射回公开图名（如 `a_pub_004.png` 对应 `a_pub_004`）。按下方注释将该文件复制为 `predictions.jsonl` 即可离线回放，无需安装 Paddle。
 
 [CPU 切题示例](results/layout.jsonl) 可回放版面分析 + OCR 的结果，无需安装 Paddle。[旧版记录](results/desk.jsonl) 仍为 `transcribe-figures-v2`，不是视频中的 v3 回放文件。它含 004、018 的配图、004 的参考解答和 015 的拒识结果，没有整题框。
 
@@ -29,7 +33,8 @@
 R=$(mktemp -d)
 cp -R dataset_a_vlm/images "$R/images"
 cp results/layout.jsonl "$R/predictions.jsonl"
-# 若回放旧版，将上一行替换为：cp results/desk.jsonl "$R/predictions.jsonl"
+# 若回放串联，将上方 layout.jsonl 复制命令替换为：cp results/hybrid.jsonl "$R/predictions.jsonl"
+# 若回放旧版，将上方 layout.jsonl 复制命令替换为：cp results/desk.jsonl "$R/predictions.jsonl"
 VLM_REPLAY_DIR="$R" uv run app.py
 ```
 
@@ -72,7 +77,7 @@ uv run app.py
 
 - 本地切题数**超过 12 题**时整页不联网，请分批上传。题框无效、与其他题框重叠或裁片覆盖整页时跳过该题，保留本地 OCR。切片仍可能带入邻题内容，请核对边界。
 - 每张切片须恰好转录出一题，否则保留 OCR。仅转录为 `ok` 且配图框有效、未越界时，才用该切片另行生成解析。答案只写入 `enrichment`，不改题干、选项或框。见[串联接口与字段](schema/README.md#web-串联接口)。
-- `VLM_HYBRID_GAP_SECONDS` 控制串联转录与解析阶段之间的冷却（0–30 秒，可用小数，默认 0；本次本地配置为 `9`）。它不改变转录遇 429 最多重试一次的规则；解析不自动重试。
+- `VLM_HYBRID_GAP_SECONDS` 控制串联转录与解析阶段之间的冷却（0–30 秒，可用小数，默认 0；本地最终验收设为 `30`）。它不改变转录遇 429 最多重试一次的规则；解析不自动重试。
 
 ### 按模型估价
 

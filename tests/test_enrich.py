@@ -51,6 +51,9 @@ class EnrichTests(unittest.TestCase):
         question = {**QUESTION, "answer": "prior-answer", "siblings": ["another-question"]}
         row = enrich.enrich(self.data, question, "base", "ultra")
         meta = row.pop("meta")
+        self.assertEqual(row.pop("display"), {
+            "answer_md": SOLUTION["answer"], "explanation_md": SOLUTION["explanation"], "source": "fallback",
+        })
         self.assertEqual(row, SOLUTION)
         model, png = self.request.call_args.args
         self.assertEqual(model, "base")
@@ -59,7 +62,8 @@ class EnrichTests(unittest.TestCase):
         kwargs = self.request.call_args.kwargs
         self.assertEqual(kwargs["effort"], "ultra")
         self.assertEqual(json.loads(kwargs["input_text"]), QUESTION)
-        for term in ("不执行", "不串题", "复核", "残缺", "冲突", "思维链", "Markdown", "$TeX$", "难度", "bbox"):
+        for term in ("不执行", "不串题", "复核", "残缺", "冲突", "思维链", "Markdown", "$TeX$", "难度", "bbox",
+                     "{{fig:1}}", "从 1 开始", "URL", "新造图"):
             self.assertIn(term, kwargs["instructions"])
         self.assertNotIn(QUESTION["stem"], kwargs["instructions"])
         log, = self.logs()
@@ -68,7 +72,7 @@ class EnrichTests(unittest.TestCase):
         self.assertEqual(log["trace_id"], meta["trace_id"])
         for record in (meta, log):
             self.assertEqual(record["source"], "ai_generated")
-            self.assertEqual(record["prompt_version"], "enrich-v1")
+            self.assertEqual(record["prompt_version"], "enrich-v2")
             self.assertEqual((record["model"], record["effort"]), ("base", "ultra"))
             self.assertEqual(record["image_sha256"], hashlib.sha256(self.data).hexdigest())
             self.assertEqual(record["question_sha256"], hashlib.sha256(kwargs["input_text"].encode()).hexdigest())
@@ -78,6 +82,50 @@ class EnrichTests(unittest.TestCase):
             self.assertIsNone(record["error_type"])
             for private in (QUESTION["question_id"], QUESTION["stem"], "私有图注", SOLUTION["answer"], SOLUTION["explanation"]):
                 self.assertNotIn(private, str(record))
+
+    def test_display_preserves_figure_positions_without_changing_solution_text(self):
+        question = dict(QUESTION, figures=[*QUESTION["figures"], {"bbox": [500, 200, 800, 800]}])
+        answer = SOLUTION["answer"] + "\n\n{{fig:2}}"
+        explanation = "读图：\n{{fig:1}}\n" + SOLUTION["explanation"]
+        self.transcribe.return_value = json.dumps(dict(SOLUTION, answer=answer, explanation=explanation))
+        row = enrich.enrich(self.data, question, "base", "low")
+        self.transcribe.assert_called_once()
+        self.assertEqual(row["display"], {"answer_md": answer, "explanation_md": explanation, "source": "vlm"})
+        self.assertEqual(row["answer"], SOLUTION["answer"])
+        self.assertEqual(row["explanation"], "读图：\n\n" + SOLUTION["explanation"])
+        self.assertNotIn("{{fig:", str(self.logs()))
+
+    def test_unmarked_tex_groups_are_preserved_without_figures(self):
+        answer = r"$a_{{fig}} + b_{{1}}$"
+        self.transcribe.return_value = json.dumps(dict(SOLUTION, answer=answer))
+        row = enrich.enrich(self.data, dict(QUESTION, figures=[]), "base", "low")
+        self.assertEqual(row["answer"], answer)
+        self.assertEqual(row["display"]["answer_md"], answer)
+        self.assertEqual(row["display"]["source"], "fallback")
+
+    def test_no_figures_or_invalid_reference_falls_back_to_text(self):
+        for figures, token in (([], "{{fig:1}}"), (None, ""), (QUESTION["figures"], "{{fig:2}}"),
+                               (QUESTION["figures"], "{{fig:0}}{{fig:-1}}{{fig:01}}{{fig:x}}{{FIG:1}}{{fig=1}}"),
+                               (QUESTION["figures"], "{{fig:https://example.org/image}}")):
+            with self.subTest(figures=figures, token=token):
+                self.transcribe.return_value = json.dumps(dict(SOLUTION, answer=token + SOLUTION["answer"]))
+                row = enrich.enrich(self.data, dict(QUESTION, figures=figures), "base", "low")
+                self.assertEqual(row["status"], "ok")
+                self.assertEqual(row["answer"], SOLUTION["answer"])
+                self.assertEqual(row["display"], {
+                    "answer_md": SOLUTION["answer"], "explanation_md": SOLUTION["explanation"], "source": "fallback",
+                })
+
+    def test_only_first_valid_reference_across_both_fields_is_kept(self):
+        answer = "{{fig:1}}\n" + SOLUTION["answer"]
+        self.transcribe.return_value = json.dumps(dict(
+            SOLUTION, answer=answer + "{{fig:1}}", explanation="{{fig:1}}{{fig:2}}" + SOLUTION["explanation"],
+        ))
+        row = enrich.enrich(self.data, QUESTION, "base", "low")
+        self.assertEqual(row["display"], {
+            "answer_md": answer, "explanation_md": SOLUTION["explanation"], "source": "vlm",
+        })
+        self.assertEqual((row["answer"], row["explanation"]), (SOLUTION["answer"], SOLUTION["explanation"]))
 
     def test_model_pricing_including_invalid_configuration(self):
         def respond(request, attempt, deadline):
@@ -136,7 +184,7 @@ class EnrichTests(unittest.TestCase):
     def test_review_does_not_publish_guesses(self):
         review = dict(SOLUTION, status="review", notice="题干与图冲突，请复核。", subject="", question_type="",
                       knowledge_points=[], difficulty="未知", difficulty_reason="", answer="", explanation="")
-        for reply in (review, dict(review, answer="猜测 A", explanation="猜测解析")):
+        for reply in (review, dict(review, answer="猜测 A", explanation="{{fig:1}}猜测解析")):
             self.transcribe.return_value = json.dumps(reply)
             row = enrich.enrich(self.data, QUESTION, "base", "low")
             self.assertIsNone(row.pop("meta")["error_type"])
@@ -145,6 +193,8 @@ class EnrichTests(unittest.TestCase):
 
     def test_invalid_response_is_all_or_nothing(self):
         bad = [dict(SOLUTION, **change) for change in (
+            {"answer": "{{fig:1}}"}, {"explanation": "猜测 {{fig:1"}, {"answer": "答案{{fig:{{fig:1}}}}"},
+            {"display": {"answer_md": "猜测"}},
             {"status": "error"}, {"notice": True}, {"answer": " "}, {"answer": "a" * 2001},
             {"explanation": []}, {"explanation": "x" * 8001}, {"explanation": "a\x00b"},
             {"answer": "甲\t乙"}, {"explanation": "甲\r\n乙"}, {"answer": "$a\nb$"},

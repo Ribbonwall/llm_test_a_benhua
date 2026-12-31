@@ -10,6 +10,7 @@ const paddleLabels = new Map([
   ['paddle-cpu', 'Paddle · 文字基线'],
 ]);
 const effortLabels = {low: '低 · Low', medium: '中 · Medium', high: '高 · High', xhigh: '超高 · XHigh', ultra: '极高 · Ultra'};
+let paddleBeforeHybrid = '';
 let efforts = {}, defaultModel = '', upload = null, busy = false, zoom = 1;
 
 function node(tag, className, text) {
@@ -61,18 +62,25 @@ function resetEffort() {
   updateControls();
 }
 model.onchange = () => {
+  paddleBeforeHybrid = '';
   if (paddleLabels.has(model.value)) hybrid.checked = false;
   resetEffort();
 };
 hybrid.onchange = () => {
   if (hybrid.checked && paddleLabels.has(model.value)) {
+    paddleBeforeHybrid = model.value;
     model.value = defaultModel || model.children[0].value;
+    resetEffort();
+  } else if (!hybrid.checked && paddleBeforeHybrid) {
+    model.value = paddleBeforeHybrid;
+    paddleBeforeHybrid = '';
     resetEffort();
   } else updateControls();
 };
 effort.onchange = updateControls;
 
 async function methods() {
+  paddleBeforeHybrid = '';
   pipeline.hidden = true;
   hybrid.checked = false;
   teach.checked = true;
@@ -862,7 +870,7 @@ form.onsubmit = async event => {
   if (!upload || busy || !model.value) return;
   const chained = !pipeline.hidden && hybrid.checked && !paddleLabels.has(model.value);
   if (chained && !window.confirm(`Paddle 切题 → ${model.value} / ${effort.value}\n` +
-    '最多 12 题，按题联网发送切片（可能包含整张原图）。每题转录单独计费，遇到 429 可能重试一次。\n' +
+    '最多 12 题，联网仅发送题目切片，切分错误可能包含相邻内容。每题转录单独计费，遇到 429 可能重试一次。\n' +
     (teach.checked ? '已开启自动教学解析，每题解析另计费。' : '已关闭自动教学解析，仅转录。') + '确认开始识别？')) return;
   lock(true);
   reset('正在识别…', '请稍候，正在整理题干和选项。');

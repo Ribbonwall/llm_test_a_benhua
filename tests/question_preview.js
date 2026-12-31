@@ -373,12 +373,39 @@ async function hybridWorkflow() {
   const form = select('#parse'), submit = () => form.onsubmit({preventDefault() {}});
   form.elements.profile.value = 'full';
   context.fetch = async () => ({ok: true, json: async () => ({
-    layout: true, hybrid: true, default_model: 'gpt-6.3-astra', models: ['glm', 'gpt-6.3-astra'],
+    layout: true, cpu: true, hybrid: true, default_model: 'gpt-6.3-astra', models: ['glm', 'gpt-6.3-astra'],
     efforts: {glm: ['low', 'high'], 'gpt-6.3-astra': ['high', 'ultra']},
   })});
   await context.methods();
   assert.equal(select('#pipeline').hidden, false);
   assert.equal(hybrid.checked, false);
+  const localRequests = [];
+  context.fetch = async url => {
+    localRequests.push(url);
+    return {ok: true, json: async () => row};
+  };
+  context.confirm = () => assert.fail('本地识别不应请求串联确认');
+  for (const local of ['paddle-layout', 'paddle-cpu']) {
+    model.value = local;
+    model.onchange();
+    hybrid.checked = true;
+    hybrid.onchange();
+    assert.equal(model.value, 'gpt-6.3-astra');
+    hybrid.checked = false;
+    hybrid.onchange();
+    assert.equal(model.value, local);
+    assert.ok(effort.disabled && select('fieldset').disabled && teach.disabled);
+    await submit();
+    assert.deepEqual(localRequests.splice(0), [`/api/parse?profile=full&model=${local}&effort=low`]);
+  }
+  hybrid.checked = true;
+  hybrid.onchange();
+  model.value = 'glm';
+  model.onchange();
+  hybrid.checked = false;
+  hybrid.onchange();
+  assert.equal(model.value, 'glm');
+  assert.equal(effort.value, 'high');
   model.value = 'paddle-layout';
   model.onchange();
   hybrid.checked = true;
@@ -390,7 +417,7 @@ async function hybridWorkflow() {
   let response;
   context.fetch = async (url, init) => { calls.push({url, init: {...init}}); return response; };
   context.confirm = text => {
-    assert.match(text, /最多 12 题.*切片.*整张原图.*转录.*计费.*429.*重试一次.*\n.*解析另计费/);
+    assert.match(text, /最多 12 题.*仅发送题目切片，切分错误可能包含相邻内容.*转录.*计费.*429.*重试一次.*\n.*解析另计费/);
     return false;
   };
   await submit();
